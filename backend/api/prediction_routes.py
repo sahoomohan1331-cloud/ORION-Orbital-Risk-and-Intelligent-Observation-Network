@@ -23,7 +23,7 @@ from services.terrain_service import terrain_service
 from services.gdacs_service import get_cyclone_summary_for_location, _haversine_km
 from services.sachet_service import get_official_alerts_for_location
 from services.spei_service import get_cached_spei_summary, get_spei_summary_for_location
-from services.lhasa_service import get_lhasa_hazard
+from services.lhasa_service import ensure_lhasa_data, get_lhasa_hazard
 from services import gfm_service, watchman_service
 from services.technology_map import (
     HAZARD_TECHNOLOGY,
@@ -716,6 +716,7 @@ async def get_hazards_technology(response: Response):
 @limiter.limit("30/minute")
 async def get_landslide_lhasa(request: Request, lat: float, lon: float):
     """Return cached NASA LHASA v2 (XGBoost NRT) landslide probability for a coordinate."""
+    await asyncio.to_thread(ensure_lhasa_data)
     return get_lhasa_hazard(lat, lon)
 
 

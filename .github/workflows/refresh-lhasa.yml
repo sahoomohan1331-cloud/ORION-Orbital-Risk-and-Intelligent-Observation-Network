@@ -1,0 +1,76 @@
+name: Refresh LHASA data
+
+on:
+  schedule:
+    - cron: "10 15 * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: refresh-lhasa
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  refresh-lhasa:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install LHASA fetcher dependencies
+        run: pip install --no-cache-dir netCDF4 numpy requests
+
+      - name: Fetch latest NASA LHASA NRT grid
+        run: python backend/data_pipeline/fetch_lhasa.py
+
+      - name: Compare data_date against origin/data-lhasa
+        id: compare
+        shell: bash
+        run: |
+          set -euo pipefail
+          OLD_DATE=""
+          if git fetch origin data-lhasa 2>/dev/null; then
+            OLD_DATE="$(git show origin/data-lhasa:data/processed/lhasa_meta.json 2>/dev/null | python -c 'import json, sys; print(json.load(sys.stdin).get("data_date", ""))' || true)"
+          fi
+          NEW_DATE="$(python -c 'import json; print(json.load(open("data/processed/lhasa_meta.json", encoding="utf-8")).get("data_date", ""))')"
+          echo "old_date=${OLD_DATE}"
+          echo "new_date=${NEW_DATE}"
+          echo "data_date=${NEW_DATE}" >> "$GITHUB_OUTPUT"
+          if [[ -n "$NEW_DATE" && "$NEW_DATE" == "$OLD_DATE" ]]; then
+            echo "data_date unchanged (${NEW_DATE}); skipping commit and push."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Force-push orphan commit to data-lhasa
+        if: steps.compare.outputs.changed == 'true'
+        shell: bash
+        env:
+          NEW_DATE: ${{ steps.compare.outputs.data_date }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$STAGE_DIR"' EXIT
+          cp data/processed/lhasa_latest.npz "$STAGE_DIR/lhasa_latest.npz"
+          cp data/processed/lhasa_meta.json "$STAGE_DIR/lhasa_meta.json"
+
+          git checkout --orphan lhasa-orphan
+          git rm -rf . >/dev/null 2>&1 || true
+          mkdir -p data/processed
+          cp "$STAGE_DIR/lhasa_latest.npz" data/processed/lhasa_latest.npz
+          cp "$STAGE_DIR/lhasa_meta.json" data/processed/lhasa_meta.json
+
+          git add -f data/processed/lhasa_latest.npz data/processed/lhasa_meta.json
+          git -c user.name="orion-bot" -c user.email="orion-bot@users.noreply.github.com" \
+            commit -m "data(lhasa): refresh ${NEW_DATE}"
+          git push --force origin lhasa-orphan:data-lhasa

@@ -16,12 +16,18 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import re
+import shutil
+import subprocess
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
+import requests
 
 logger = logging.getLogger("orion.lhasa")
 
@@ -29,10 +35,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_NPZ_PATH = REPO_ROOT / "data" / "processed" / "lhasa_latest.npz"
 DEFAULT_META_PATH = REPO_ROOT / "data" / "processed" / "lhasa_meta.json"
 DEFAULT_ARCHIVE_DIR = REPO_ROOT / "data" / "processed" / "lhasa_archive"
+DEFAULT_GITHUB_REPO = "sahoomohan1331-cloud/ORION-Orbital-Risk-and-Intelligent-Observation-Network"
+DATA_BRANCH = "data-lhasa"
+TTL_HOURS = 24.0
+REMOTE_FETCH_TIMEOUT_SECONDS = 10.0
 # NASA LHASA v2 NRT publishes ~daily with ~39h lag; 72h is too tight on a
 # free-tier deployment without scheduled refreshes, so keep a 7-day (168h) cushion.
 MAX_AGE_HOURS = 168.0
 _ARCHIVE_PATTERN = re.compile(r"^lhasa_(\d{8})\.npz$")
+_GITHUB_SLUG_PATTERN = re.compile(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
+_REFRESH_LOCK = threading.Lock()
+_LAST_REMOTE_CHECK_AT: Optional[float] = None
 
 _CACHE: Dict[str, Any] = {
     "npz_path": None,
@@ -128,6 +141,98 @@ def _candidate_grid_pairs(
     if fallback not in candidates:
         candidates.append(fallback)
     return candidates
+
+
+def _resolve_github_repo() -> str:
+    """Resolve '<owner>/<repo>' from git origin, GITHUB_REPO env var, or default constant."""
+    git_bin = shutil.which("git")
+    if git_bin:
+        try:
+            proc = subprocess.run(  # noqa: S603
+                [git_bin, "remote", "get-url", "origin"],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                check=False,
+            )
+            if proc.returncode == 0:
+                match = _GITHUB_SLUG_PATTERN.search(proc.stdout.strip())
+                if match:
+                    return match.group(1)
+        except Exception:
+            pass
+    env_repo = os.environ.get("GITHUB_REPO", "").strip()
+    if env_repo:
+        return env_repo
+    return DEFAULT_GITHUB_REPO
+
+
+def _atomic_write_bytes(target: Path, payload: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f"{target.name}.tmp")
+    try:
+        tmp.write_bytes(payload)
+        os.replace(tmp, target)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def ensure_lhasa_data(
+    force: bool = False,
+    npz_path: Path = DEFAULT_NPZ_PATH,
+    meta_path: Path = DEFAULT_META_PATH,
+    ttl_hours: float = TTL_HOURS,
+    timeout: float = REMOTE_FETCH_TIMEOUT_SECONDS,
+) -> bool:
+    """Fetch latest LHASA grid/meta from the orphan data-lhasa branch when missing or stale by TTL."""
+    global _LAST_REMOTE_CHECK_AT
+
+    with _REFRESH_LOCK:
+        now = time.time()
+        last_check = _LAST_REMOTE_CHECK_AT
+        if last_check is None and npz_path.is_file():
+            try:
+                last_check = npz_path.stat().st_mtime
+            except OSError:
+                last_check = None
+
+        if (
+            not force
+            and npz_path.is_file()
+            and meta_path.is_file()
+            and last_check is not None
+            and (now - last_check) < ttl_hours * 3600.0
+        ):
+            return True
+
+        repo = _resolve_github_repo()
+        base_url = f"https://raw.githubusercontent.com/{repo}/{DATA_BRANCH}/data/processed"
+        npz_url = f"{base_url}/lhasa_latest.npz"
+        meta_url = f"{base_url}/lhasa_meta.json"
+
+        try:
+            npz_resp = requests.get(npz_url, timeout=timeout)
+            npz_resp.raise_for_status()
+            npz_bytes = npz_resp.content
+            if not npz_bytes:
+                raise ValueError("Downloaded lhasa_latest.npz is empty")
+
+            meta_resp = requests.get(meta_url, timeout=timeout)
+            meta_resp.raise_for_status()
+            meta_bytes = meta_resp.content
+            parsed_meta = json.loads(meta_bytes.decode("utf-8"))
+            if not isinstance(parsed_meta, dict):
+                raise ValueError("Downloaded lhasa_meta.json is not a JSON object")
+
+            _atomic_write_bytes(npz_path, npz_bytes)
+            _atomic_write_bytes(meta_path, meta_bytes)
+            _LAST_REMOTE_CHECK_AT = now
+            return True
+        except Exception as exc:
+            logger.warning("[lhasa] remote refresh failed: %s", exc)
+            return npz_path.exists()
 
 
 def _load_cached_grid(

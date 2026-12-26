@@ -84,6 +84,7 @@ async def lifespan(_app: FastAPI):
     print(f"[+] System Startup: Database initialized (dialect={dialect_name}).")
     try:
         from services.gdacs_service import get_cached_gdacs_events
+        from services.lhasa_service import ensure_lhasa_data
         from services.sachet_service import get_cached_sachet_alerts
 
         async def _warm_gdacs():
@@ -98,8 +99,15 @@ async def lifespan(_app: FastAPI):
             except Exception as warm_err:
                 logger.warning("SACHET pre-warm failed: %s", warm_err)
 
+        async def _warm_lhasa():
+            try:
+                await asyncio.to_thread(ensure_lhasa_data)
+            except Exception as warm_err:
+                logger.warning("[lhasa] startup refresh failed: %s", warm_err)
+
         asyncio.create_task(_warm_gdacs())
         asyncio.create_task(_warm_sachet())
+        asyncio.create_task(_warm_lhasa())
     except Exception as e:
         logger.warning("External feed pre-warm setup failed: %s", e)
     yield

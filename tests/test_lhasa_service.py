@@ -123,6 +123,7 @@ def test_predict_landslide_consumes_fresh_lhasa_and_unavailable():
 
 
 def test_landslide_lhasa_endpoint(monkeypatch):
+    monkeypatch.setattr(prediction_routes, "ensure_lhasa_data", lambda *a, **kw: True)
     monkeypatch.setattr(
         prediction_routes,
         "get_lhasa_hazard",
