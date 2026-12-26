@@ -80,6 +80,7 @@ r*.json
 # ---- Data Pipeline Artifacts ----
 data/raw/
 data/processed/*
+data/processed/lhasa_archive/
 data/logs/
 data/checkpoints/
 

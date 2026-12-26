@@ -19,7 +19,7 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Tuple
+from typing import List, Tuple
 
 import numpy as np
 import requests
@@ -29,6 +29,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RAW_DIR = REPO_ROOT / "data" / "raw" / "lhasa"
 OUT_NPZ = REPO_ROOT / "data" / "processed" / "lhasa_latest.npz"
 OUT_META = REPO_ROOT / "data" / "processed" / "lhasa_meta.json"
+ARCHIVE_DIR = REPO_ROOT / "data" / "processed" / "lhasa_archive"
+ARCHIVE_KEEP_DAYS = 7
+ARCHIVE_NPZ_RE = re.compile(r"^lhasa_(\d{8})\.npz$")
 DEFAULT_BBOX = (5.0, 38.0, 67.0, 98.0)  # lat_min, lat_max, lon_min, lon_max (India region)
 
 
@@ -58,11 +61,61 @@ def download_nc4(filename: str, dest_dir: Path = RAW_DIR, timeout: float = 120.0
     return target
 
 
+def _derive_date_key(data_date: str) -> str:
+    """Convert a data_date like '20261225T0000' or '2026-12-25' into 'YYYYMMDD'."""
+    digits = re.sub(r"[^0-9]", "", str(data_date))
+    if len(digits) < 8:
+        raise ValueError(f"Cannot derive YYYYMMDD archive key from data_date={data_date!r}")
+    return digits[:8]
+
+
+def _write_npz_atomic(target: Path, lats: np.ndarray, lons: np.ndarray, probs: np.ndarray) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f"{target.name}.tmp")
+    with tmp.open("wb") as fh:
+        np.savez_compressed(fh, lat=lats, lon=lons, probability=probs)
+    tmp.replace(target)
+
+
+def _write_text_atomic(target: Path, content: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f"{target.name}.tmp")
+    tmp.write_text(content, encoding="utf-8")
+    tmp.replace(target)
+
+
+def prune_lhasa_archive(archive_dir: Path = ARCHIVE_DIR, keep: int = ARCHIVE_KEEP_DAYS) -> List[Path]:
+    """Delete oldest archived lhasa_<YYYYMMDD>.npz/.json pairs until at most `keep` remain."""
+    if not archive_dir.is_dir():
+        return []
+    entries: List[Tuple[str, Path]] = []
+    for path in archive_dir.iterdir():
+        if not path.is_file():
+            continue
+        match = ARCHIVE_NPZ_RE.match(path.name)
+        if match:
+            entries.append((match.group(1), path))
+    entries.sort(key=lambda item: item[0])
+
+    deleted: List[Path] = []
+    while len(entries) > max(0, keep):
+        _, oldest_npz = entries.pop(0)
+        oldest_meta = oldest_npz.with_suffix(".json")
+        oldest_npz.unlink(missing_ok=True)
+        deleted.append(oldest_npz)
+        if oldest_meta.exists():
+            oldest_meta.unlink(missing_ok=True)
+            deleted.append(oldest_meta)
+    return deleted
+
+
 def extract_compact_grid(
     nc4_path: Path,
     out_npz: Path = OUT_NPZ,
     out_meta: Path = OUT_META,
     bbox: Tuple[float, float, float, float] | None = DEFAULT_BBOX,
+    archive_dir: Path | None = ARCHIVE_DIR,
+    keep_archive: int = ARCHIVE_KEEP_DAYS,
 ) -> dict:
     try:
         import netCDF4  # type: ignore[import-not-found]
@@ -103,8 +156,6 @@ def extract_compact_grid(
         arr = np.ma.filled(raw_slice, np.nan).astype(np.float32)
 
     data_date = nc4_path.stem
-    out_npz.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(out_npz, lat=lats_sub, lon=lons_sub, probability=arr)
     meta = {
         "source": "NASA LHASA v2 (XGBoost NRT)",
         "source_url": LHASA_NRT_BASE + nc4_path.name,
@@ -115,7 +166,20 @@ def extract_compact_grid(
         "shape": list(arr.shape),
         "fetched_at": datetime.now(timezone.utc).isoformat(),
     }
-    out_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    meta_json = json.dumps(meta, indent=2)
+
+    if archive_dir is not None:
+        date_key = _derive_date_key(data_date)
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        arch_npz = archive_dir / f"lhasa_{date_key}.npz"
+        arch_meta = archive_dir / f"lhasa_{date_key}.json"
+        _write_npz_atomic(arch_npz, lats_sub, lons_sub, arr)
+        _write_text_atomic(arch_meta, meta_json)
+        prune_lhasa_archive(archive_dir=archive_dir, keep=keep_archive)
+
+    # Keep lhasa_latest.npz + lhasa_meta.json updated atomically for compatibility.
+    _write_npz_atomic(out_npz, lats_sub, lons_sub, arr)
+    _write_text_atomic(out_meta, meta_json)
     return meta
 
 

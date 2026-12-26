@@ -16,9 +16,10 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -27,7 +28,11 @@ logger = logging.getLogger("orion.lhasa")
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_NPZ_PATH = REPO_ROOT / "data" / "processed" / "lhasa_latest.npz"
 DEFAULT_META_PATH = REPO_ROOT / "data" / "processed" / "lhasa_meta.json"
-MAX_AGE_HOURS = 72.0
+DEFAULT_ARCHIVE_DIR = REPO_ROOT / "data" / "processed" / "lhasa_archive"
+# NASA LHASA v2 NRT publishes ~daily with ~39h lag; 72h is too tight on a
+# free-tier deployment without scheduled refreshes, so keep a 7-day (168h) cushion.
+MAX_AGE_HOURS = 168.0
+_ARCHIVE_PATTERN = re.compile(r"^lhasa_(\d{8})\.npz$")
 
 _CACHE: Dict[str, Any] = {
     "npz_path": None,
@@ -70,6 +75,61 @@ def _parse_data_date(raw: Optional[str]) -> Optional[datetime]:
         return None
 
 
+def _list_archive_pairs(archive_dir: Path) -> List[Tuple[str, Path, Path]]:
+    """Return dated (YYYYMMDD, npz_path, meta_path) tuples sorted newest-first."""
+    if not archive_dir.is_dir():
+        return []
+    found: List[Tuple[str, Path, Path]] = []
+    for path in archive_dir.iterdir():
+        if not path.is_file():
+            continue
+        match = _ARCHIVE_PATTERN.match(path.name)
+        if match:
+            found.append((match.group(1), path, path.with_suffix(".json")))
+    found.sort(key=lambda item: item[0], reverse=True)
+    return found
+
+
+def _find_newest_lhasa_npz(
+    archive_dir: Path = DEFAULT_ARCHIVE_DIR,
+    fallback_npz: Path = DEFAULT_NPZ_PATH,
+    fallback_meta: Path = DEFAULT_META_PATH,
+) -> Optional[Tuple[Path, Path, Optional[str]]]:
+    """Return (npz_path, meta_path, YYYYMMDD|None) for the newest archive file, else fallback."""
+    archived = _list_archive_pairs(archive_dir)
+    if archived:
+        date_key, npz_p, meta_p = archived[0]
+        return npz_p, meta_p, date_key
+    if fallback_npz.is_file():
+        return fallback_npz, fallback_meta, None
+    return None
+
+
+def _candidate_grid_pairs(
+    npz_path: Path,
+    meta_path: Path,
+    archive_dir: Optional[Path],
+) -> List[Tuple[Path, Path]]:
+    """Build ordered (npz, meta) candidates: newest archive files first, then fallback."""
+    if archive_dir is None:
+        if npz_path == DEFAULT_NPZ_PATH and meta_path == DEFAULT_META_PATH:
+            effective_archive: Optional[Path] = DEFAULT_ARCHIVE_DIR
+        else:
+            effective_archive = None
+    else:
+        effective_archive = archive_dir
+
+    candidates: List[Tuple[Path, Path]] = []
+    if effective_archive is not None:
+        for _, arch_npz, arch_meta in _list_archive_pairs(effective_archive):
+            candidates.append((arch_npz, arch_meta))
+
+    fallback = (npz_path, meta_path)
+    if fallback not in candidates:
+        candidates.append(fallback)
+    return candidates
+
+
 def _load_cached_grid(
     npz_path: Path = DEFAULT_NPZ_PATH,
     meta_path: Path = DEFAULT_META_PATH,
@@ -108,6 +168,7 @@ def get_lhasa_hazard(
     meta_path: Path = DEFAULT_META_PATH,
     now_utc: Optional[datetime] = None,
     max_age_hours: float = MAX_AGE_HOURS,
+    archive_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Look up nearest NASA LHASA NRT XGBoost landslide probability for (lat, lon)."""
     base: Dict[str, Any] = {
@@ -120,7 +181,11 @@ def get_lhasa_hazard(
         "location": {"lat": float(lat), "lon": float(lon)},
     }
 
-    loaded = _load_cached_grid(npz_path=npz_path, meta_path=meta_path)
+    loaded: Optional[Dict[str, Any]] = None
+    for cand_npz, cand_meta in _candidate_grid_pairs(npz_path, meta_path, archive_dir):
+        loaded = _load_cached_grid(npz_path=cand_npz, meta_path=cand_meta)
+        if loaded is not None:
+            break
     if loaded is None:
         base["note"] = "Run python backend/data_pipeline/fetch_lhasa.py to sync the daily NASA LHASA grid."
         return base

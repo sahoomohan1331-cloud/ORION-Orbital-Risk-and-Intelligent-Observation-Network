@@ -15,12 +15,20 @@ from ai_models.multi_modal_predictor import MultiModalPredictor  # noqa: E402
 from api import prediction_routes  # noqa: E402
 from api.rate_limit import limiter  # noqa: E402
 from api.server import app  # noqa: E402
+from data_pipeline import fetch_lhasa  # noqa: E402
 from services import lhasa_service  # noqa: E402
 
 
-def _write_test_grid(tmp_path: Path, data_date: str, probs: np.ndarray):
-    npz_path = tmp_path / "lhasa_latest.npz"
-    meta_path = tmp_path / "lhasa_meta.json"
+def _write_test_grid(
+    tmp_path: Path,
+    data_date: str,
+    probs: np.ndarray,
+    npz_name: str = "lhasa_latest.npz",
+    meta_name: str = "lhasa_meta.json",
+):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    npz_path = tmp_path / npz_name
+    meta_path = tmp_path / meta_name
     lats = np.array([19.0, 20.0, 21.0], dtype=np.float64)
     lons = np.array([85.0, 86.0, 87.0], dtype=np.float64)
     np.savez_compressed(npz_path, lat=lats, lon=lons, probability=probs.astype(np.float32))
@@ -40,7 +48,8 @@ def test_lhasa_not_synced_returns_honest_none(tmp_path):
 def test_lhasa_ok_outside_stale_and_nodata(tmp_path):
     now = datetime(2026, 12, 21, 6, 0, tzinfo=timezone.utc)
     fresh_date = (now - timedelta(hours=24)).strftime("%Y%m%dT%H%M")
-    stale_date = (now - timedelta(hours=96)).strftime("%Y%m%dT%H%M")
+    # MAX_AGE_HOURS is 168h (7 days); use 200h to verify stale handling.
+    stale_date = (now - timedelta(hours=200)).strftime("%Y%m%dT%H%M")
 
     probs = np.array([
         [0.02, 0.15, np.nan],
@@ -300,3 +309,93 @@ def test_primary_predictor_landslide_confidence_mapping():
         lhasa_info={"status": "ok", "probability": 0.2, "risk_class": "LOW", "data_date": "20261220T0000"},
     )
     assert pp_low["landslide"]["confidence"] == "low"
+
+
+def test_prune_keeps_seven_newest(tmp_path):
+    arch = tmp_path / "lhasa_archive"
+    arch.mkdir()
+    probs = np.full((3, 3), 0.2, dtype=np.float32)
+    for day in range(20, 28):
+        key = f"202612{day}"
+        _write_test_grid(
+            arch,
+            f"{key}T0000",
+            probs,
+            npz_name=f"lhasa_{key}.npz",
+            meta_name=f"lhasa_{key}.json",
+        )
+
+    deleted = fetch_lhasa.prune_lhasa_archive(archive_dir=arch, keep=7)
+    remaining_npz = sorted(p.name for p in arch.glob("lhasa_*.npz"))
+    remaining_meta = sorted(p.name for p in arch.glob("lhasa_*.json"))
+
+    assert len(remaining_npz) == 7
+    assert len(remaining_meta) == 7
+    assert "lhasa_20261220.npz" not in remaining_npz
+    assert "lhasa_20261220.json" not in remaining_meta
+    assert remaining_npz[0] == "lhasa_20261221.npz"
+    assert remaining_npz[-1] == "lhasa_20261227.npz"
+    assert {p.name for p in deleted} == {"lhasa_20261220.npz", "lhasa_20261220.json"}
+
+
+def test_service_picks_newest_archive_file(tmp_path):
+    now = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
+    arch = tmp_path / "lhasa_archive"
+    older = np.full((3, 3), 0.25, dtype=np.float32)
+    newer = np.full((3, 3), 0.81, dtype=np.float32)
+    fallback = np.full((3, 3), 0.11, dtype=np.float32)
+
+    _write_test_grid(arch, "20261224T0000", older, npz_name="lhasa_20261224.npz", meta_name="lhasa_20261224.json")
+    _write_test_grid(arch, "20261225T0000", newer, npz_name="lhasa_20261225.npz", meta_name="lhasa_20261225.json")
+    fb_npz, fb_meta = _write_test_grid(tmp_path, "20261223T0000", fallback)
+
+    res = lhasa_service.get_lhasa_hazard(
+        20.0, 86.0, npz_path=fb_npz, meta_path=fb_meta, now_utc=now, archive_dir=arch
+    )
+    assert res["status"] == "ok"
+    assert res["probability"] == 0.81
+    assert res["risk_class"] == "EXTREME"
+    assert res["data_date"] == "20261225T0000"
+
+    # Corrupt newest archive entry -> falls back to previous valid dated file.
+    (arch / "lhasa_20261226.npz").write_bytes(b"corrupt")
+    (arch / "lhasa_20261226.json").write_text("{bad json", encoding="utf-8")
+    res_fallback_arch = lhasa_service.get_lhasa_hazard(
+        20.0, 86.0, npz_path=fb_npz, meta_path=fb_meta, now_utc=now, archive_dir=arch
+    )
+    assert res_fallback_arch["status"] == "ok"
+    assert res_fallback_arch["probability"] == 0.81
+    assert res_fallback_arch["data_date"] == "20261225T0000"
+
+
+def test_service_falls_back_to_latest_when_archive_missing(tmp_path):
+    now = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
+    probs = np.full((3, 3), 0.44, dtype=np.float32)
+    fb_npz, fb_meta = _write_test_grid(tmp_path, "20261225T0000", probs)
+    missing_arch = tmp_path / "does_not_exist"
+
+    res = lhasa_service.get_lhasa_hazard(
+        20.0, 86.0, npz_path=fb_npz, meta_path=fb_meta, now_utc=now, archive_dir=missing_arch
+    )
+    assert res["status"] == "ok"
+    assert res["probability"] == 0.44
+    assert res["risk_class"] == "MODERATE"
+
+
+def test_freshness_168h(tmp_path):
+    now = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
+    probs = np.full((3, 3), 0.35, dtype=np.float32)
+    assert lhasa_service.MAX_AGE_HOURS == 168.0
+
+    ok_100h_date = (now - timedelta(hours=100)).strftime("%Y%m%dT%H%M")
+    ok_npz, ok_meta = _write_test_grid(tmp_path / "ok100", ok_100h_date, probs)
+    ok_res = lhasa_service.get_lhasa_hazard(20.0, 86.0, npz_path=ok_npz, meta_path=ok_meta, now_utc=now)
+    assert ok_res["status"] == "ok"
+    assert ok_res["probability"] == 0.35
+
+    stale_200h_date = (now - timedelta(hours=200)).strftime("%Y%m%dT%H%M")
+    st_npz, st_meta = _write_test_grid(tmp_path / "st200", stale_200h_date, probs)
+    st_res = lhasa_service.get_lhasa_hazard(20.0, 86.0, npz_path=st_npz, meta_path=st_meta, now_utc=now)
+    assert st_res["status"] == "stale"
+    assert st_res["probability"] is None
+    assert st_res["age_hours"] == 200.0
