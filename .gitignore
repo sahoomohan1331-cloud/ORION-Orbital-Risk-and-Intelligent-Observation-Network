@@ -90,6 +90,8 @@ data/checkpoints/
 !reports/real_metrics.json
 !data/processed/terrain.parquet
 !data/processed/grid_metadata.parquet
+!data/processed/lhasa_latest.npz
+!data/processed/lhasa_meta.json
 .neon
 neon.ts
 .agents/skills/
