@@ -286,6 +286,9 @@ function renderDetailedResults(data, name) {
     const wmLon = data.longitude ?? wmLoc.lon ?? document.getElementById('longitude')?.value;
     renderWatchmanPanel(wmLat, wmLon);
 
+    // 2e. Copernicus GFM Sentinel-1 SAR flood extent (validated external feed)
+    renderFloodSarPanel(data, wmLat, wmLon);
+
     // 3. Risk Cards - ALL 8 HAZARDS
     const allHazards = ['cyclone', 'flood', 'drought', 'heatwave', 'lightning', 'landslide', 'storm_surge', 'fire'];
     allHazards.forEach(hazard => {
@@ -736,6 +739,149 @@ async function renderWatchmanPanel(lat, lon) {
             : 'Watchman unavailable (feed/collection error)';
         chipsEl.innerHTML = `<div class="wm-status-msg wm-unavailable">${escapeHtml(msg)}</div>`;
     }
+}
+
+function _safeHttpUrl(raw) {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!/^https?:\/\//i.test(trimmed)) return null;
+    try {
+        const u = new URL(trimmed);
+        return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+let _floodSarAbortCtrl = null;
+
+function _renderFloodSarBody(fe, chipsEl, metaEl, thumbEl, noteEl) {
+    const status = String(fe.status || 'unavailable').toLowerCase();
+    const confidence = String(fe.confidence || 'unavailable').toLowerCase();
+    const payload = (fe.data && typeof fe.data === 'object') ? fe.data : {};
+    const assets = (payload.assets && typeof payload.assets === 'object') ? payload.assets : {};
+
+    const statusCls = status === 'detected' ? 'fs-status-ok' : 'fs-status-muted';
+    const confCls = confidence === 'high' ? 'fs-status-ok' : (confidence === 'medium' ? 'fs-status-warn' : 'fs-status-muted');
+
+    chipsEl.innerHTML =
+        `<span class="fs-chip"><span class="fs-chip-label">status</span> <span class="fs-pill ${statusCls}">${escapeHtml(status.toUpperCase())}</span></span>` +
+        `<span class="fs-chip"><span class="fs-chip-label">confidence</span> <span class="fs-pill ${confCls}">${escapeHtml(confidence.toUpperCase())}</span></span>`;
+
+    const metaParts = [];
+    if (status === 'unavailable') {
+        metaParts.push('No recent SAR pass within 5 days (Sentinel-1 revisit).');
+    } else {
+        const latestPass = payload.latest_pass ? String(payload.latest_pass) : 'n/a';
+        const ageText = typeof payload.age_hours === 'number' ? `${payload.age_hours.toFixed(1)}h ago` : 'age n/a';
+        const algos = Array.isArray(payload.algorithms) && payload.algorithms.length ? payload.algorithms.join('/') : 'DLR/TUW/LIST';
+        metaParts.push(`Latest pass: ${latestPass} (${ageText})`);
+        metaParts.push(`20 m Sentinel-1 SAR &middot; ${escapeHtml(algos)} ensemble`);
+    }
+
+    let pointLine = '';
+    if (status !== 'unavailable') {
+        if (payload.flood_detected === true) {
+            pointLine = 'Point in flooded area (advisory mask)';
+        } else if (payload.flood_detected === false) {
+            pointLine = 'Point clear (advisory mask)';
+        } else {
+            pointLine = 'Point flood flag unavailable (GeoTIFF advisory layer) &mdash; SAR extent preview shown.';
+        }
+    }
+
+    const tileUrl = _safeHttpUrl(assets.tilejson);
+    const tileLink = tileUrl
+        ? ` <a class="fs-link" href="${escapeHtml(tileUrl)}" target="_blank" rel="noopener">Open SAR extent tilejson</a>`
+        : '';
+
+    metaEl.innerHTML =
+        `<div class="fs-meta-line">${metaParts.map((p, i) => i === 0 ? escapeHtml(p.replace(/&middot;/g, '·')) : p).join(' &middot; ')}</div>` +
+        (pointLine ? `<div class="fs-point-line">${pointLine}${tileLink}</div>` : (tileLink ? `<div class="fs-point-line">${tileLink}</div>` : ''));
+
+    const thumbUrl = _safeHttpUrl(assets.thumbnail);
+    if (thumbUrl && status !== 'unavailable') {
+        thumbEl.innerHTML = `<img class="fs-thumb" loading="lazy" alt="Copernicus GFM SAR flood extent preview" src="${escapeHtml(thumbUrl)}" />`;
+        const img = thumbEl.querySelector('img');
+        if (img) {
+            img.addEventListener('error', () => { img.style.display = 'none'; });
+        }
+    } else {
+        thumbEl.innerHTML = '';
+    }
+
+    const noteText = payload.note ? String(payload.note) : 'Observed SAR flood extent — validated external system.';
+    noteEl.textContent = `${noteText} · Observed SAR extent — validated external system`;
+}
+
+function renderFloodSarPanel(data, lat, lon) {
+    const panel = document.getElementById('floodSarPanel');
+    const chipsEl = document.getElementById('floodSarChips');
+    const metaEl = document.getElementById('floodSarMeta');
+    const thumbEl = document.getElementById('floodSarThumbWrap');
+    const noteEl = document.getElementById('floodSarNote');
+    const refreshBtn = document.getElementById('floodSarRefresh');
+    if (!panel || !chipsEl || !metaEl || !thumbEl || !noteEl) return;
+
+    const fe = data && typeof data === 'object' ? data.flood_extent : null;
+    if (!fe || typeof fe !== 'object') {
+        panel.style.display = 'none';
+        return;
+    }
+
+    const latNum = parseFloat(lat);
+    const lonNum = parseFloat(lon);
+    if (Number.isFinite(latNum) && Number.isFinite(lonNum)) {
+        panel.dataset.lat = String(latNum);
+        panel.dataset.lon = String(lonNum);
+    }
+
+    if (refreshBtn && !refreshBtn.dataset.bound) {
+        refreshBtn.dataset.bound = 'true';
+        refreshBtn.addEventListener('click', async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const rLat = parseFloat(panel.dataset.lat);
+            const rLon = parseFloat(panel.dataset.lon);
+            if (!Number.isFinite(rLat) || !Number.isFinite(rLon)) return;
+            if (_floodSarAbortCtrl) {
+                try { _floodSarAbortCtrl.abort(); } catch (_) {}
+            }
+            const ctrl = new AbortController();
+            _floodSarAbortCtrl = ctrl;
+            const tid = setTimeout(() => ctrl.abort(), 15000);
+            refreshBtn.disabled = true;
+            try {
+                const resp = await fetch(
+                    `${API_BASE_URL}/flood-extent?lat=${encodeURIComponent(rLat)}&lon=${encodeURIComponent(rLon)}&days=5`,
+                    { signal: ctrl.signal }
+                );
+                clearTimeout(tid);
+                if (ctrl !== _floodSarAbortCtrl) return;
+                if (resp.status === 429) {
+                    chipsEl.innerHTML = '<span class="fs-msg">Too many requests &mdash; wait a moment</span>';
+                    return;
+                }
+                if (!resp.ok) {
+                    chipsEl.innerHTML = '<span class="fs-msg">SAR extent temporarily unavailable</span>';
+                    return;
+                }
+                const fresh = await resp.json();
+                if (fresh && typeof fresh === 'object') {
+                    _renderFloodSarBody(fresh, chipsEl, metaEl, thumbEl, noteEl);
+                }
+            } catch (_) {
+                clearTimeout(tid);
+                if (ctrl !== _floodSarAbortCtrl) return;
+                chipsEl.innerHTML = '<span class="fs-msg">SAR extent temporarily unavailable</span>';
+            } finally {
+                refreshBtn.disabled = false;
+            }
+        });
+    }
+
+    panel.style.display = 'block';
+    _renderFloodSarBody(fe, chipsEl, metaEl, thumbEl, noteEl);
 }
 
 function renderTechnologyChainPanel(hazardTech) {

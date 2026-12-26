@@ -2348,6 +2348,17 @@ async function runMobileScan() {
                     <p id="watchmanNote" class="wm-note">Statistical anomaly monitor &mdash; not a validated disaster forecast.</p>
                 </div>
             </details>
+            <details id="floodSarDetails" class="fs-details" style="display:none;">
+                <summary class="fs-summary">
+                    <span class="fs-summary-title">FLOOD SAR EXTENT &mdash; GFM <span class="fs-badge">EXTERNAL</span></span>
+                </summary>
+                <div class="fs-body">
+                    <div id="floodSarMobileChips" class="fs-chips"></div>
+                    <div id="floodSarMobileMeta" class="fs-meta"></div>
+                    <div id="floodSarMobileThumb" class="fs-thumb-wrap"></div>
+                    <p id="floodSarMobileNote" class="fs-note"></p>
+                </div>
+            </details>
         `;
 
         const hazards = ['flood', 'fire', 'cyclone', 'heatwave', 'landslide', 'drought', 'storm_surge', 'lightning'];
@@ -2424,6 +2435,9 @@ async function runMobileScan() {
 
         // Non-blocking Watchman experimental anomaly & feed-health check
         renderWatchman(target.lat, target.lon);
+
+        // Observed Copernicus GFM SAR flood extent (additive external feed)
+        renderFloodSarMobile(data.flood_extent);
 
     } catch(err) {
         resultsDiv.innerHTML = `
@@ -2552,6 +2566,82 @@ async function renderWatchman(lat, lon) {
 
     const expTag = report.experimental ? ' [experimental: true]' : '';
     noteEl.textContent = `${report.note || 'Statistical anomaly monitor — not a validated disaster forecast.'}${expTag}`;
+}
+
+function _safeMobileHttpUrl(raw) {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!/^https?:\/\//i.test(trimmed)) return null;
+    try {
+        const u = new URL(trimmed);
+        return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function renderFloodSarMobile(fe) {
+    const detailsEl = document.getElementById('floodSarDetails');
+    const chipsEl = document.getElementById('floodSarMobileChips');
+    const metaEl = document.getElementById('floodSarMobileMeta');
+    const thumbEl = document.getElementById('floodSarMobileThumb');
+    const noteEl = document.getElementById('floodSarMobileNote');
+    if (!detailsEl || !chipsEl || !metaEl || !thumbEl || !noteEl) return;
+
+    if (!fe || typeof fe !== 'object') {
+        detailsEl.style.display = 'none';
+        return;
+    }
+
+    const status = String(fe.status || 'unavailable').toLowerCase();
+    const confidence = String(fe.confidence || 'unavailable').toLowerCase();
+    const payload = (fe.data && typeof fe.data === 'object') ? fe.data : {};
+    const assets = (payload.assets && typeof payload.assets === 'object') ? payload.assets : {};
+
+    const statusCls = status === 'detected' ? 'fs-status-ok' : 'fs-status-muted';
+    const confCls = confidence === 'high' ? 'fs-status-ok' : (confidence === 'medium' ? 'fs-status-warn' : 'fs-status-muted');
+
+    chipsEl.innerHTML =
+        `<span class="fs-chip"><span class="fs-chip-label">status</span> <span class="fs-pill ${statusCls}">${escapeHtml(status.toUpperCase())}</span></span>` +
+        `<span class="fs-chip"><span class="fs-chip-label">confidence</span> <span class="fs-pill ${confCls}">${escapeHtml(confidence.toUpperCase())}</span></span>`;
+
+    let metaHtml = '';
+    if (status === 'unavailable') {
+        metaHtml = 'No recent SAR pass within 5 days (Sentinel-1 revisit).';
+    } else {
+        const latestPass = payload.latest_pass ? String(payload.latest_pass) : 'n/a';
+        const ageText = typeof payload.age_hours === 'number' ? `${payload.age_hours.toFixed(1)}h ago` : 'age n/a';
+        const algos = Array.isArray(payload.algorithms) && payload.algorithms.length ? payload.algorithms.join('/') : 'DLR/TUW/LIST';
+        let pointLine = 'Point flood flag unavailable (GeoTIFF advisory layer) &mdash; SAR extent preview shown.';
+        if (payload.flood_detected === true) {
+            pointLine = 'Point in flooded area (advisory mask)';
+        } else if (payload.flood_detected === false) {
+            pointLine = 'Point clear (advisory mask)';
+        }
+        const tileUrl = _safeMobileHttpUrl(assets.tilejson);
+        const tileLink = tileUrl
+            ? ` <a class="fs-link" href="${escapeHtml(tileUrl)}" target="_blank" rel="noopener">tilejson</a>`
+            : '';
+        metaHtml =
+            `<div>${escapeHtml(latestPass)} (${escapeHtml(ageText)}) &middot; 20 m SAR &middot; ${escapeHtml(algos)}</div>` +
+            `<div class="fs-point-line">${pointLine}${tileLink}</div>`;
+    }
+    metaEl.innerHTML = metaHtml;
+
+    const thumbUrl = _safeMobileHttpUrl(assets.thumbnail);
+    if (thumbUrl && status !== 'unavailable') {
+        thumbEl.innerHTML = `<img class="fs-thumb" loading="lazy" alt="Copernicus GFM SAR flood extent preview" src="${escapeHtml(thumbUrl)}" />`;
+        const img = thumbEl.querySelector('img');
+        if (img) {
+            img.addEventListener('error', () => { img.style.display = 'none'; });
+        }
+    } else {
+        thumbEl.innerHTML = '';
+    }
+
+    const noteText = payload.note ? String(payload.note) : 'Observed SAR flood extent — validated external system.';
+    noteEl.textContent = noteText;
+    detailsEl.style.display = 'block';
 }
 
 // ═══════════════════════════════════════════════

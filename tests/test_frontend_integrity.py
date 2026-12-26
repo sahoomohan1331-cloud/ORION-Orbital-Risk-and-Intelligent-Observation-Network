@@ -620,3 +620,48 @@ def test_mobile_watchman_block():
 
     for cls in (".wm-details", ".wm-chip", ".wm-pill", ".wm-normal", ".wm-elevated", ".wm-extreme", ".wm-unavailable", ".wm-health"):
         assert cls in mobile_css, f"Missing mobile Watchman CSS class {cls}"
+
+
+def test_prediction_flood_sar_ui():
+    """Prediction page renders Copernicus GFM SAR flood-extent block honestly with escaped dynamic values."""
+    pred_html = (FRONTEND_DIR / "prediction.html").read_text(encoding="utf-8")
+    pred_js = (FRONTEND_DIR / "js" / "prediction.js").read_text(encoding="utf-8")
+    pred_css = (FRONTEND_DIR / "css" / "prediction.css").read_text(encoding="utf-8")
+
+    for tok in ('id="floodSarPanel"', 'id="floodSarChips"', "FLOOD SAR EXTENT", "COPERNICUS GFM"):
+        assert tok in pred_html, f"Missing {tok} in prediction.html"
+
+    assert "renderFloodSarPanel" in pred_js
+    assert "flood_extent" in pred_js
+    assert "floodSarThumbWrap" in pred_js
+    assert "escapeHtml(" in pred_js
+
+    start = pred_js.index("function _renderFloodSarBody(")
+    end = pred_js.index("function renderTechnologyChainPanel(")
+    fs_block = pred_js[start:end]
+    assert "probability" not in fs_block.lower()
+    assert "Point flood flag unavailable" in fs_block
+    assert "escapeHtml(" in fs_block
+
+    for cls in (".fs-details", ".fs-chip", ".fs-pill", ".fs-status-ok", ".fs-status-muted", ".fs-thumb"):
+        assert cls in pred_css, f"Missing prediction GFM CSS class {cls}"
+
+
+def test_mobile_flood_sar_ui():
+    """Mobile AI Scan tab renders compact Copernicus GFM SAR flood-extent block honestly."""
+    mobile_html = (FRONTEND_DIR / "mobile_app.html").read_text(encoding="utf-8")
+    mobile_css = (FRONTEND_DIR / "css" / "mobile.css").read_text(encoding="utf-8")
+
+    assert 'id="floodSarDetails"' in mobile_html
+    assert "renderFloodSarMobile" in mobile_html
+    assert "flood_extent" in mobile_html
+
+    start = mobile_html.index("function renderFloodSarMobile(")
+    end = mobile_html.index("// 5. ALERTS & CITIZEN REPORTS", start)
+    fs_block = mobile_html[start:end]
+    assert "escapeHtml(" in fs_block
+    assert "probability" not in fs_block.lower()
+    assert "Point flood flag unavailable" in fs_block
+
+    for cls in (".fs-details", ".fs-chip", ".fs-pill", ".fs-status-ok", ".fs-status-muted"):
+        assert cls in mobile_css, f"Missing mobile GFM CSS class {cls}"
