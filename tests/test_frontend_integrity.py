@@ -699,3 +699,47 @@ def test_primary_predictor_ui_renders_3_experimental_hazards():
     assert "probability" not in mob_branches.lower()
     assert "(Experimental)" not in mobile_html
     assert "pred.experimental === true" in mobile_html
+
+
+def test_experimental_extensions_configured_only_rendering():
+    """Both web and mobile render the 6 experimental siblings only when ok or cloud_masked."""
+    pred_js = (FRONTEND_DIR / "js" / "prediction.js").read_text(encoding="utf-8")
+    pred_html = (FRONTEND_DIR / "prediction.html").read_text(encoding="utf-8")
+    mobile_html = (FRONTEND_DIR / "mobile_app.html").read_text(encoding="utf-8")
+
+    assert 'id="experimentalExtensionsPanel"' in pred_html
+    assert "renderExperimentalExtensions" in pred_js
+    assert "buildExperimentalExtensionsHtml" in mobile_html
+
+    js_slice = pred_js[
+        pred_js.index("function renderExperimentalExtensions(") : pred_js.index("function renderTechnologyChainPanel(")
+    ]
+    mob_slice = mobile_html[
+        mobile_html.index("function buildExperimentalExtensionsHtml(") : mobile_html.index("async function resolveScanCoordinates(")
+    ]
+
+    expected_keys = (
+        "flood_water_mask",
+        "fire_burn_scar",
+        "landslide_image_check",
+        "heatwave_forecast",
+        "drought_forecast",
+        "weathernext_cyclones",
+    )
+    for label, snippet in (("prediction.js", js_slice), ("mobile_app.html", mob_slice)):
+        for key in expected_keys:
+            assert key in snippet, f"Missing sibling key {key!r} in {label} experimental extensions helper"
+        assert "'ok'" in snippet, f"Missing 'ok' configured filter in {label}"
+        assert "'cloud_masked'" in snippet, f"Missing 'cloud_masked' filter in {label}"
+        assert "escapeHtml(" in snippet, f"Missing escapeHtml() in {label}"
+        assert "probability" not in snippet.lower(), f"Unexpected probability wording in {label} extensions helper"
+
+    # Empty-hide behavior (unconfigured/unavailable omitted completely)
+    assert "visible.length === 0" in js_slice
+    assert "panel.style.display = 'none'" in js_slice
+    assert "visible.length === 0" in mob_slice
+    assert "return '';" in mob_slice
+
+    # Existing mobile invariants preserved
+    assert "(Experimental)" not in mobile_html
+    assert "pred.experimental === true" in mobile_html

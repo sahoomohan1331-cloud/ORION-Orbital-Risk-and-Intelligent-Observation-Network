@@ -289,6 +289,9 @@ function renderDetailedResults(data, name) {
     // 2e. Copernicus GFM Sentinel-1 SAR flood extent (validated external feed)
     renderFloodSarPanel(data, wmLat, wmLon);
 
+    // 2f. Configured-only experimental forecast/imagery extensions (hidden when unconfigured)
+    renderExperimentalExtensions(data);
+
     // 3. Risk Cards - ALL 8 HAZARDS
     const allHazards = ['cyclone', 'flood', 'drought', 'heatwave', 'lightning', 'landslide', 'storm_surge', 'fire'];
     allHazards.forEach(hazard => {
@@ -941,6 +944,89 @@ function renderFloodSarPanel(data, lat, lon) {
 
     panel.style.display = 'block';
     _renderFloodSarBody(fe, chipsEl, metaEl, thumbEl, noteEl);
+}
+
+function renderExperimentalExtensions(data) {
+    let panel = document.getElementById('experimentalExtensionsPanel');
+    if (!panel) {
+        const grid = document.querySelector('#results .risk-grid') || document.querySelector('.risk-grid');
+        if (!grid || !grid.parentNode) return;
+        panel = document.createElement('section');
+        panel.id = 'experimentalExtensionsPanel';
+        panel.setAttribute('style', 'display:none;margin:0 0 20px 0;');
+        panel.setAttribute('aria-label', 'Experimental Forecast Extensions');
+        grid.parentNode.insertBefore(panel, grid);
+    }
+
+    const candidates = [
+        { key: 'flood_water_mask', label: 'Flood Water Mask — Prithvi-EO-2.0', entry: data?.flood_water_mask },
+        { key: 'fire_burn_scar', label: 'Fire Burn Scar — Prithvi-EO-2.0', entry: data?.fire_burn_scar },
+        { key: 'landslide_image_check', label: 'Landslide Image Check — DeepSlide', entry: data?.landslide_image_check },
+        { key: 'heatwave_forecast', label: 'Heatwave Forecast', entry: data?.heatwave_forecast },
+        { key: 'drought_forecast', label: 'SPEI Drought Forecast', entry: data?.drought_forecast },
+        {
+            key: 'weathernext_cyclones',
+            label: 'Cyclone Track — WeatherNext',
+            entry: data?.primary_predictor?.cyclone?.additional_sources?.weathernext_cyclones,
+        },
+    ];
+
+    const visible = candidates.filter(
+        ({ entry }) => entry && typeof entry === 'object' && (entry.status === 'ok' || entry.status === 'cloud_masked')
+    );
+
+    if (visible.length === 0) {
+        panel.style.display = 'none';
+        panel.innerHTML = '';
+        return;
+    }
+
+    const rowsHtml = visible
+        .map(({ key, label, entry }) => {
+            const isCloudMasked = entry.status === 'cloud_masked';
+            const statusText = isCloudMasked ? 'CLOUD_MASKED' : 'OK';
+            const statusColor = isCloudMasked ? '#F59E0B' : '#00E5FF';
+            const statusBorder = isCloudMasked ? 'rgba(245,158,11,0.45)' : 'rgba(0,229,255,0.40)';
+            const statusBg = isCloudMasked ? 'rgba(245,158,11,0.10)' : 'rgba(0,229,255,0.08)';
+            const rawHorizon = entry.forecast_horizon_days ?? entry.data?.forecast_horizon_days;
+            const horizonNum = typeof rawHorizon === 'number' && Number.isFinite(rawHorizon) ? Math.round(rawHorizon) : null;
+            const horizonHtml = horizonNum !== null
+                ? `<span style="font-family:'JetBrains Mono',monospace;font-size:10px;color:#94A3B8;border:1px solid rgba(255,255,255,0.08);padding:1px 6px;border-radius:3px;">${escapeHtml(horizonNum)}d horizon</span>`
+                : '';
+            const noteText = escapeHtml(entry.note || '');
+            const srcTag = entry.source
+                ? `<span style="font-family:'JetBrains Mono',monospace;font-size:10px;color:#94A3B8;border:1px solid rgba(255,255,255,0.08);padding:1px 6px;border-radius:3px;">${escapeHtml(entry.source)}</span>`
+                : '';
+
+            return `
+                <div class="ext-feed-row" data-extension="${escapeHtml(key)}" style="padding:10px 14px;border:1px solid rgba(255,255,255,0.08);border-radius:6px;background:#0F172A;">
+                    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+                        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
+                            <span style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:13px;color:#F8FAFC;">${escapeHtml(label)}</span>
+                            ${srcTag}
+                            <span class="primary-feed-badge experimental-badge" style="font-family:'JetBrains Mono',monospace;text-transform:uppercase;font-size:10px;letter-spacing:0.05em;color:#F59E0B;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.10);padding:1px 5px;border-radius:3px;">EXPERIMENTAL</span>
+                            ${horizonHtml}
+                        </div>
+                        <span style="font-family:'JetBrains Mono',monospace;font-size:10px;text-transform:uppercase;color:${statusColor};background:${statusBg};border:1px solid ${statusBorder};padding:2px 7px;border-radius:3px;">${escapeHtml(statusText)}</span>
+                    </div>
+                    ${noteText ? `<div style="font-family:'Inter',sans-serif;font-size:12px;color:#94A3B8;margin-top:5px;line-height:1.4;">${noteText}</div>` : ''}
+                </div>
+            `;
+        })
+        .join('');
+
+    panel.innerHTML = `
+        <div style="background:#0F172A;border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:14px 18px;">
+            <div style="margin-bottom:10px;text-align:left;">
+                <h3 style="margin:0;font-family:'Space Grotesk',sans-serif;font-size:14px;font-weight:700;letter-spacing:0.02em;color:#F8FAFC;">EXPERIMENTAL FORECAST EXTENSIONS</h3>
+                <p style="margin:3px 0 0 0;font-family:'Inter',sans-serif;font-size:12px;color:#94A3B8;">Optional external endpoints shown only when configured and returning active or cloud-masked output.</p>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr;gap:8px;">
+                ${rowsHtml}
+            </div>
+        </div>
+    `;
+    panel.style.display = 'block';
 }
 
 function renderTechnologyChainPanel(hazardTech) {
