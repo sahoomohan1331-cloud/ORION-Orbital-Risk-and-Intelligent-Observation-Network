@@ -107,3 +107,12 @@ Prithvi-EO-2.0-300M-TL-Sen1Floods11 flood segmentation is **BLOCKED** for Render
 - Free tile sources confirmed available (Element84 Earth Search, Microsoft Planetary Computer, Copernicus Data Space) for future use when a GPU worker is available.
 - Other pre-computed options assessed: NASA OPERA DSWx requires Earthdata login (`SPARSE`); Copernicus EMS activations are event-driven only (`SPARSE`).
 - **Alternative chosen:** Copernicus Global Flood Monitoring (GFM) 20 m Sentinel-1 SAR flood extent via EODC STAC API — free, zero-auth, all-weather (see `AUDIT.md` Section `2.f`).
+
+
+## 7. WeatherNext Cyclones — production inference endpoint unconfigured (2026-12-27)
+
+`weathernext-community/weathernext-cyclones` (`~899.6 MB` safetensors, `215M` params, `cc-by-4.0`) cannot run in-process on Render free tier (~512 MB RAM) and requires global `0.25°` 13-pressure-level atmospheric initial conditions that ORION does not ingest. No verified free hosted serverless endpoint URL/schema is listed in the model card.
+
+- **Current state:** Integrated cleanly as an optional, additive, `experimental: true` HTTP feed (`backend/services/weathernext_service.py`) controlled by optional `WEATHERNEXT_ENDPOINT` / `WEATHERNEXT_TOKEN`. Returns `status="not_configured"` immediately with zero network calls when unset.
+- **GDACS status:** Remains the authoritative primary cyclone and storm-surge source.
+- **Unblock path:** Deploy a dedicated external GPU/high-RAM WeatherNext inference service accepting `{"lat", "lon"}` and returning `{"diagnostics", "nearest_storm"}`, then configure `WEATHERNEXT_ENDPOINT` (and `WEATHERNEXT_TOKEN` if authenticated) in Render environment settings.

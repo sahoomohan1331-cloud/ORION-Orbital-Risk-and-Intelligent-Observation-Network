@@ -35,6 +35,10 @@ services:
         value: "false"
       - key: SENTRY_DSN
         sync: false
+      - key: WEATHERNEXT_ENDPOINT
+        sync: false
+      - key: WEATHERNEXT_TOKEN
+        sync: false
       - key: PORT
         value: 10000
       - key: PYTHONUNBUFFERED

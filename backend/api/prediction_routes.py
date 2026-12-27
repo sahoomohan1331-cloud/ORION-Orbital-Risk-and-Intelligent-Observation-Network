@@ -24,7 +24,7 @@ from services.gdacs_service import get_cyclone_summary_for_location, _haversine_
 from services.sachet_service import get_official_alerts_for_location
 from services.spei_service import get_cached_spei_summary, get_spei_summary_for_location
 from services.lhasa_service import ensure_lhasa_data, get_lhasa_hazard
-from services import gfm_service, watchman_service
+from services import gfm_service, watchman_service, weathernext_service
 from services.technology_map import (
     HAZARD_TECHNOLOGY,
     get_all_technology_metadata,
@@ -110,6 +110,7 @@ def _build_primary_predictor(
     lon: float,
     coastal_elev: Optional[float],
     lhasa_info: Optional[Dict[str, Any]] = None,
+    weathernext_summary: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """Surface validated external feed predictions (GDACS, GloFAS, NASA FIRMS, NASA LHASA v2)."""
     if gdacs_summary is None:
@@ -149,6 +150,17 @@ def _build_primary_predictor(
                 "in_cone": bool(gdacs_summary.get("cone_includes_location")),
             },
         }
+
+    # Additive second cyclone source (WeatherNext Cyclones, experimental).
+    # Never alters GDACS primary source, confidence, data, or storm_surge derivation.
+    cyclone_sources = ["GDACS"]
+    if isinstance(weathernext_summary, dict):
+        if weathernext_summary.get("available") is True:
+            cyclone_sources.append(weathernext_service.WEATHERNEXT_SOURCE_ID)
+        cyclone_entry["additional_sources"] = {
+            "weathernext_cyclones": weathernext_summary,
+        }
+    cyclone_entry["sources"] = cyclone_sources
 
     glofas_status = flood_result.get("glofas_status")
     if glofas_status is None:
@@ -491,6 +503,21 @@ async def predict_disaster(request: Request, payload: PredictionRequest, backgro
             if current_weather.get('elevation') is not None
             else (predictions.get('storm_surge') or {}).get('elevation_m')
         )
+        # Optional experimental WeatherNext Cyclones feed (additive alongside GDACS).
+        # Instant no-op when WEATHERNEXT_ENDPOINT is unset.
+        try:
+            weathernext_summary = await asyncio.wait_for(
+                asyncio.to_thread(
+                    weathernext_service.get_weathernext_cyclone_summary, lat, lon, 6.0
+                ),
+                timeout=6.5,
+            )
+        except Exception as wn_err:
+            logger.warning("WeatherNext Cyclones unavailable (%s)", type(wn_err).__name__)
+            weathernext_summary = weathernext_service._base_summary(
+                status="unavailable", available=False
+            )
+
         predictions['primary_predictor'] = _build_primary_predictor(
             gdacs_summary=gdacs_summary,
             flood_result=predictions.get('flood') or {},
@@ -499,6 +526,7 @@ async def predict_disaster(request: Request, payload: PredictionRequest, backgro
             lon=lon,
             coastal_elev=coastal_elev,
             lhasa_info=current_weather.get('lhasa'),
+            weathernext_summary=weathernext_summary,
         )
         predictions['hazard_technology'] = HAZARD_TECHNOLOGY
         predictions['official_alerts'] = official_alerts

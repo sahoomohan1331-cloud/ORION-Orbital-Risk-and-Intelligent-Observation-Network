@@ -26,7 +26,7 @@ import requests
 
 from data_collectors.satellite_collector import SatelliteDataCollector
 from data_collectors.weather_collector import WeatherDataCollector
-from services import gdacs_service, lhasa_service, sachet_service, spei_service
+from services import gdacs_service, lhasa_service, sachet_service, spei_service, weathernext_service
 from services.circuit_breaker import breakers
 from services.river_gauge_service import RiverGaugeService, classify_discharge_status
 
@@ -513,6 +513,15 @@ def _get_current_signals(lat: float, lon: float) -> Dict[str, Any]:
     except Exception as exc:
         logger.debug("Watchman SACHET fetch failed: %s", type(exc).__name__)
 
+    # 9) Optional experimental WeatherNext Cyclones feed (for data_health only;
+    # instant no-op returning status='not_configured' when endpoint is unset).
+    try:
+        wn_res = weathernext_service.get_weathernext_cyclone_summary(lat, lon, timeout=6.0)
+        if isinstance(wn_res, dict):
+            out["weathernext_cyclones"] = wn_res
+    except Exception as exc:
+        logger.debug("Watchman WeatherNext fetch failed: %s", type(exc).__name__)
+
     return out
 
 
@@ -636,6 +645,16 @@ def _build_data_health(
     else:
         spei_health = "unavailable"
 
+    wn = current.get("weathernext_cyclones")
+    if not isinstance(wn, dict):
+        weathernext_health = "not_configured"
+    elif wn.get("status") == "ok" or wn.get("available") is True:
+        weathernext_health = "ok"
+    elif wn.get("status") == "not_configured":
+        weathernext_health = "not_configured"
+    else:
+        weathernext_health = "unavailable"
+
     # CAPE live value exists in forecast; archive daily baseline is NOT available (GAP).
     has_live_cape = isinstance(cw, dict) and _safe_float(cw.get("cape")) is not None
     cape_health = "stale" if has_live_cape else "unavailable"
@@ -644,6 +663,7 @@ def _build_data_health(
         "open_meteo_archive": archive_health,
         "open_meteo_forecast": forecast_health,
         "gdacs": gdacs_health,
+        "weathernext_cyclones": weathernext_health,
         "glofas": glofas_health,
         "firms": firms_health,
         "lhasa": lhasa_health,
