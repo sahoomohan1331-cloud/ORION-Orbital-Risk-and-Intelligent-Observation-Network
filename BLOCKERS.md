@@ -107,6 +107,7 @@ Prithvi-EO-2.0-300M-TL-Sen1Floods11 flood segmentation is **BLOCKED** for Render
 - Free tile sources confirmed available (Element84 Earth Search, Microsoft Planetary Computer, Copernicus Data Space) for future use when a GPU worker is available.
 - Other pre-computed options assessed: NASA OPERA DSWx requires Earthdata login (`SPARSE`); Copernicus EMS activations are event-driven only (`SPARSE`).
 - **Alternative chosen:** Copernicus Global Flood Monitoring (GFM) 20 m Sentinel-1 SAR flood extent via EODC STAC API — free, zero-auth, all-weather (see `AUDIT.md` Section `2.f`).
+- **Update (2026-12-27):** Option A external-endpoint contract added (`backend/services/prithvi_service.py`, `docs/PRITHVI_CONTRACT.md`, `scripts/validate_prithvi.py`). Production returns `status="not_configured"` honestly until `PRITHVI_ENDPOINT` is configured on a GPU/high-RAM worker.
 
 
 ## 7. WeatherNext Cyclones — production inference endpoint unconfigured (2026-12-27)

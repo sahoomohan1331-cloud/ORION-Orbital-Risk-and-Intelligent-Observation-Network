@@ -26,7 +26,7 @@ import requests
 
 from data_collectors.satellite_collector import SatelliteDataCollector
 from data_collectors.weather_collector import WeatherDataCollector
-from services import gdacs_service, lhasa_service, sachet_service, spei_service, weathernext_service
+from services import gdacs_service, lhasa_service, prithvi_service, sachet_service, spei_service, weathernext_service
 from services.circuit_breaker import breakers
 from services.river_gauge_service import RiverGaugeService, classify_discharge_status
 
@@ -522,6 +522,15 @@ def _get_current_signals(lat: float, lon: float) -> Dict[str, Any]:
     except Exception as exc:
         logger.debug("Watchman WeatherNext fetch failed: %s", type(exc).__name__)
 
+    # 10) Optional experimental Prithvi-EO-2.0 flood-water mask (for data_health only;
+    # instant no-op returning status='not_configured' when endpoint is unset).
+    try:
+        pr_res = prithvi_service.get_prithvi_flood_mask(lat, lon, timeout=6.0)
+        if isinstance(pr_res, dict):
+            out["prithvi_flood"] = pr_res
+    except Exception as exc:
+        logger.debug("Watchman Prithvi fetch failed: %s", type(exc).__name__)
+
     return out
 
 
@@ -655,6 +664,16 @@ def _build_data_health(
     else:
         weathernext_health = "unavailable"
 
+    pr = current.get("prithvi_flood")
+    if not isinstance(pr, dict):
+        prithvi_health = "not_configured"
+    elif pr.get("status") == "ok":
+        prithvi_health = "ok"
+    elif pr.get("status") == "not_configured":
+        prithvi_health = "not_configured"
+    else:
+        prithvi_health = "unavailable"
+
     # CAPE live value exists in forecast; archive daily baseline is NOT available (GAP).
     has_live_cape = isinstance(cw, dict) and _safe_float(cw.get("cape")) is not None
     cape_health = "stale" if has_live_cape else "unavailable"
@@ -665,6 +684,7 @@ def _build_data_health(
         "gdacs": gdacs_health,
         "weathernext_cyclones": weathernext_health,
         "glofas": glofas_health,
+        "prithvi_flood": prithvi_health,
         "firms": firms_health,
         "lhasa": lhasa_health,
         "sachet": sachet_health,
