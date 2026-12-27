@@ -710,3 +710,9 @@ Appended snapshot of verified changes shipped through `1ce63da` (PR #1–#4 merg
 - Added two minimal `try/except` guards in [`backend/api/prediction_routes.py`](backend/api/prediction_routes.py) around `get_lhasa_hazard(lat, lon)` (falls back to existing `status="not_synced"` unavailable shape) and `weather_collector.calculate_weather_changes(historical_weather)` (falls back to `{}`) so neither can HTTP `500` `/api/predict`.
 - Added 8-hazard `primary_predictor` contract invariants and network-free fault-injection tests in [`backend/tests/test_prediction_api.py`](backend/tests/test_prediction_api.py) (SPEI error, LHASA/weather_changes errors, `None` kwargs, and `physics_fallback`).
 - `PredictionRequest.name` on `POST /api/predict` remains intentionally required (lat/lon-only requests return `422`).
+
+### WeatherNext contract hardening & offline validation harness (Dec 2026)
+
+- Added `has_probability` honesty tracking in [`backend/services/weathernext_service.py`](backend/services/weathernext_service.py) (reflects whether upstream sent a finite numeric `probability` while still stripping uncalibrated `probability` keys until promoted).
+- Expanded mocked tests in [`backend/tests/test_weathernext_service.py`](backend/tests/test_weathernext_service.py) covering HTTP `500`, malformed/non-dict JSON, with/without probability, and full `POST /api/predict` route isolation with `GDACS` preserved as primary.
+- Added [`docs/WEATHERNEXT_CONTRACT.md`](docs/WEATHERNEXT_CONTRACT.md) and pure-stdlib offline harness [`scripts/validate_weathernext.py`](scripts/validate_weathernext.py) (temporal split, PR-AUC, precision/recall/FAR, Brier score, strict promotion criteria). `WEATHERNEXT_ENDPOINT` remains unset (`not_configured`) in production.

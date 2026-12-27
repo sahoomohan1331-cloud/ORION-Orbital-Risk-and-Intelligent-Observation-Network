@@ -44,6 +44,7 @@ def test_weathernext_not_configured_returns_honest_status(monkeypatch):
     assert res["status"] == "not_configured"
     assert res["source"] == "weathernext_cyclones_experimental"
     assert res["experimental"] is True
+    assert res["has_probability"] is False
     assert "probability" not in res
     assert res["note"] == weathernext_service.WEATHERNEXT_NOTE
     assert called == []
@@ -72,6 +73,7 @@ def test_weathernext_available_normalized_and_strips_probability(monkeypatch):
     assert res["status"] == "ok"
     assert res["source"] == "weathernext_cyclones_experimental"
     assert res["experimental"] is True
+    assert res["has_probability"] is True
     assert "probability" not in res
     assert "probability" not in res["diagnostics"]
     assert "probability" not in res["nearest_storm"]
@@ -193,3 +195,243 @@ def test_watchman_data_health_includes_weathernext_states(monkeypatch):
         watchman_service.clear_watchman_caches()
         report = watchman_service.get_watchman_report(20.0, 85.0, years=5)
         assert report["data_health"]["weathernext_cyclones"] == expected
+
+
+def test_weathernext_available_without_probability(monkeypatch):
+    monkeypatch.setenv("WEATHERNEXT_ENDPOINT", "https://wn.example.com/predict")
+    monkeypatch.setattr(
+        weathernext_service.requests,
+        "post",
+        lambda *a, **kw: _FakeResponse(
+            {
+                "diagnostics": {"max_wind_kt": 42, "central_pressure_hpa": 996},
+                "nearest_storm": {"name": "NO-PROB-STORM", "distance_km": 310.0},
+            }
+        ),
+    )
+
+    res = weathernext_service.get_weathernext_cyclone_summary(17.5, 83.2)
+    assert res["available"] is True
+    assert res["status"] == "ok"
+    assert res["experimental"] is True
+    assert res["has_probability"] is False
+    assert "probability" not in res
+    assert res["diagnostics"]["max_wind_kt"] == 42
+
+
+def test_weathernext_http_500_and_malformed_json_unavailable(monkeypatch):
+    monkeypatch.setenv("WEATHERNEXT_ENDPOINT", "https://wn.example.com/predict")
+
+    # HTTP 500
+    monkeypatch.setattr(
+        weathernext_service.requests,
+        "post",
+        lambda *a, **kw: _FakeResponse({"error": "boom"}, status_code=500),
+    )
+    res_500 = weathernext_service.get_weathernext_cyclone_summary(16.0, 81.0)
+    assert res_500["available"] is False
+    assert res_500["status"] == "unavailable"
+    assert res_500["experimental"] is True
+    assert res_500["has_probability"] is False
+
+    # Malformed JSON exception
+    weathernext_service.clear_weathernext_cache()
+    breakers.reset()
+
+    class _BadJsonResp:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self):
+            raise ValueError("Expecting value")
+
+    monkeypatch.setattr(weathernext_service.requests, "post", lambda *a, **kw: _BadJsonResp())
+    res_bad = weathernext_service.get_weathernext_cyclone_summary(16.5, 81.5)
+    assert res_bad["available"] is False
+    assert res_bad["status"] == "unavailable"
+    assert res_bad["has_probability"] is False
+
+    # Non-dict JSON payload
+    weathernext_service.clear_weathernext_cache()
+    breakers.reset()
+    monkeypatch.setattr(weathernext_service.requests, "post", lambda *a, **kw: _FakeResponse(["list"]))
+    res_list = weathernext_service.get_weathernext_cyclone_summary(16.8, 81.8)
+    assert res_list["available"] is False
+    assert res_list["status"] == "unavailable"
+    assert res_list["has_probability"] is False
+
+
+def test_predict_route_weathernext_unconfigured_and_failures_preserve_gdacs(monkeypatch):
+    import pandas as pd
+    from fastapi.testclient import TestClient
+
+    from api.rate_limit import limiter
+    from api.server import app
+
+    client = TestClient(app)
+
+    def _setup_mocks():
+        prediction_routes.PREDICTION_CACHE.clear()
+        limiter.reset()
+        weathernext_service.clear_weathernext_cache()
+        breakers.reset()
+        monkeypatch.setattr(
+            prediction_routes.weather_collector,
+            "get_current_weather",
+            lambda lat, lon: {
+                "temperature": 28.0,
+                "humidity": 65.0,
+                "pressure": 1011.0,
+                "wind_speed": 10.0,
+                "wind_gusts": 18.0,
+                "elevation": 30.0,
+                "location": {"lat": lat, "lon": lon},
+                "source": "TestMock",
+            },
+        )
+        monkeypatch.setattr(
+            prediction_routes.weather_collector,
+            "get_historical_weather",
+            lambda lat, lon, days_back=30: pd.DataFrame(),
+        )
+        monkeypatch.setattr(
+            prediction_routes.weather_collector, "calculate_weather_changes", lambda df: {}
+        )
+        monkeypatch.setattr(
+            prediction_routes.satellite_collector, "get_nasa_firms_data", lambda *a, **kw: []
+        )
+        monkeypatch.setattr(
+            prediction_routes.satellite_collector,
+            "get_real_satellite_data",
+            lambda lat, lon: {
+                "source": "TestMock",
+                "data_quality": "LIVE_TELEMETRY",
+                "indices": {"ndvi": None, "ndwi": None},
+                "analysis": {"thermal": {"hotspot_count": 0, "fire_risk": "LOW"}},
+            },
+        )
+        monkeypatch.setattr(
+            prediction_routes.real_shelter_finder, "get_nearest_shelters", lambda *a, **kw: []
+        )
+        monkeypatch.setattr(
+            prediction_routes.terrain_service,
+            "get_terrain_profile",
+            lambda *a, **kw: {
+                "elevation_m": 30.0,
+                "slope_deg": 1.0,
+                "slope_available": True,
+                "terrain_source": "TestMock",
+            },
+        )
+
+        async def _fake_gdacs(*a, **kw):
+            return {
+                "active_nearby": False,
+                "nearest_storm_name": None,
+                "category": None,
+                "max_wind_kmh": None,
+                "alert_level": None,
+                "distance_km": None,
+                "landfall_eta_hours": None,
+                "cone_includes_location": False,
+                "raw_source_url": None,
+            }
+
+        async def _fake_sachet(*a, **kw):
+            return {
+                "source": "NDMA SACHET (CAP v1.2)",
+                "coverage": "india",
+                "status": "ok",
+                "active_alert_count": 0,
+                "expired_omitted": 0,
+                "matched_alerts": [],
+            }
+
+        async def _fake_spei(*a, **kw):
+            return None
+
+        monkeypatch.setattr(prediction_routes, "get_cyclone_summary_for_location", _fake_gdacs)
+        monkeypatch.setattr(prediction_routes, "get_official_alerts_for_location", _fake_sachet)
+        monkeypatch.setattr(prediction_routes, "get_cached_spei_summary", _fake_spei)
+        monkeypatch.setattr(
+            prediction_routes,
+            "get_lhasa_hazard",
+            lambda lat, lon: {
+                "source": "unavailable",
+                "model": "NASA LHASA v2 (XGBoost NRT)",
+                "status": "not_synced",
+                "probability": None,
+                "risk_class": None,
+                "data_date": None,
+                "location": {"lat": lat, "lon": lon},
+            },
+        )
+        monkeypatch.setattr(
+            prediction_routes.gfm_service,
+            "get_gfm_flood_extent",
+            lambda lat, lon, days=5: {
+                "source": prediction_routes.gfm_service.GFM_SOURCE_LABEL,
+                "status": "unavailable",
+                "confidence": "unavailable",
+                "data": None,
+            },
+        )
+        monkeypatch.setattr(
+            prediction_routes.exposure_engine,
+            "compute_impact_risk",
+            lambda score, lat, lon, name: {"impact_score": score, "exposure": {}, "vulnerability": {}},
+        )
+
+    # 1) Unconfigured -> not_configured, additive source NOT appended, GDACS primary
+    _setup_mocks()
+    r1 = client.post("/api/predict", json={"name": "WN-Unset", "lat": 20.1, "lon": 85.1})
+    assert r1.status_code == 200
+    c1 = r1.json()["primary_predictor"]["cyclone"]
+    assert c1["source"] == "GDACS"
+    assert c1["sources"] == ["GDACS"]
+    wn1 = c1["additional_sources"]["weathernext_cyclones"]
+    assert wn1["status"] == "not_configured"
+    assert wn1["experimental"] is True
+    assert wn1["has_probability"] is False
+
+    # 2) Configured + HTTP 500 -> unavailable, no 500 leak, GDACS primary preserved
+    _setup_mocks()
+    monkeypatch.setenv("WEATHERNEXT_ENDPOINT", "https://wn.example.com/predict")
+    monkeypatch.setattr(
+        weathernext_service.requests,
+        "post",
+        lambda *a, **kw: _FakeResponse({"err": "down"}, status_code=500),
+    )
+    r2 = client.post("/api/predict", json={"name": "WN-500", "lat": 20.2, "lon": 85.2})
+    assert r2.status_code == 200
+    c2 = r2.json()["primary_predictor"]["cyclone"]
+    assert c2["source"] == "GDACS"
+    assert c2["sources"] == ["GDACS"]
+    assert c2["additional_sources"]["weathernext_cyclones"]["status"] == "unavailable"
+
+    # 3) Configured + HTTP 200 valid -> additive source appended, GDACS stays primary
+    _setup_mocks()
+    monkeypatch.setenv("WEATHERNEXT_ENDPOINT", "https://wn.example.com/predict")
+    monkeypatch.setattr(
+        weathernext_service.requests,
+        "post",
+        lambda *a, **kw: _FakeResponse(
+            {
+                "probability": 0.65,
+                "diagnostics": {"max_wind_kt": 60},
+                "nearest_storm": {"name": "MOCK-TC", "distance_km": 210.0},
+            }
+        ),
+    )
+    r3 = client.post("/api/predict", json={"name": "WN-OK", "lat": 20.3, "lon": 85.3})
+    assert r3.status_code == 200
+    c3 = r3.json()["primary_predictor"]["cyclone"]
+    assert c3["source"] == "GDACS"
+    assert c3["sources"] == ["GDACS", "weathernext_cyclones_experimental"]
+    wn3 = c3["additional_sources"]["weathernext_cyclones"]
+    assert wn3["status"] == "ok"
+    assert wn3["experimental"] is True
+    assert wn3["has_probability"] is True
+    assert "probability" not in wn3
