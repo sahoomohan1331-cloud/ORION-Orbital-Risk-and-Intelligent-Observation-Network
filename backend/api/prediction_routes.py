@@ -24,7 +24,15 @@ from services.gdacs_service import get_cyclone_summary_for_location, _haversine_
 from services.sachet_service import get_official_alerts_for_location
 from services.spei_service import get_cached_spei_summary, get_spei_summary_for_location
 from services.lhasa_service import ensure_lhasa_data, get_lhasa_hazard
-from services import burnscar_service, gfm_service, landslide_seg_service, prithvi_service, watchman_service, weathernext_service
+from services import (
+    burnscar_service,
+    gfm_service,
+    heatwave_forecast_service,
+    landslide_seg_service,
+    prithvi_service,
+    watchman_service,
+    weathernext_service,
+)
 from services.technology_map import (
     HAZARD_TECHNOLOGY,
     get_all_technology_metadata,
@@ -711,6 +719,19 @@ async def predict_disaster(request: Request, payload: PredictionRequest, backgro
                 status="unavailable", confidence="unavailable"
             )
 
+        # Optional experimental multi-horizon heatwave forecast (top-level sibling).
+        # Additive only — instant no-op when HEATWAVE_FORECAST_ENDPOINT is unset.
+        try:
+            predictions['heatwave_forecast'] = await asyncio.wait_for(
+                asyncio.to_thread(heatwave_forecast_service.get_heatwave_forecast, lat, lon, None, 6.0),
+                timeout=6.5,
+            )
+        except Exception as hw_err:
+            logger.warning("Heatwave forecast unavailable (%s)", type(hw_err).__name__)
+            predictions['heatwave_forecast'] = heatwave_forecast_service._base_response(
+                status="unavailable", confidence="unavailable"
+            )
+
         # ═══════════════════════════════════════════════════════════════
         # IMPACT-BASED RISK: Hazard x Exposure x Vulnerability
         # This is the core philosophical requirement of the problem
@@ -1012,6 +1033,31 @@ async def get_landslide_image_check_route(request: Request, lat: float, lon: flo
     except Exception as exc:
         logger.warning("Landslide image-check route error (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Landslide image-check feed temporarily unavailable") from None
+
+
+@router.get("/api/heatwave-forecast")
+@limiter.limit("20/minute")
+async def get_heatwave_forecast_route(
+    request: Request,
+    lat: float,
+    lon: float,
+    horizon_days: Optional[int] = None,
+):
+    """Return optional experimental multi-horizon heatwave forecast for a coordinate."""
+    if lat < -90.0 or lat > 90.0 or lon < -180.0 or lon > 180.0:
+        raise HTTPException(status_code=422, detail="lat must be in [-90, 90] and lon in [-180, 180]")
+    if horizon_days is not None and (horizon_days < 1 or horizon_days > 14):
+        raise HTTPException(status_code=422, detail="horizon_days must be between 1 and 14")
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(heatwave_forecast_service.get_heatwave_forecast, lat, lon, horizon_days, 6.0),
+            timeout=6.5,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Heatwave forecast route error (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Heatwave forecast feed temporarily unavailable") from None
 
 
 @router.get("/api/watchman")

@@ -353,8 +353,9 @@ def test_watchman_data_health_includes_landslide_seg_13_keys(monkeypatch):
         watchman_service.clear_watchman_caches()
         report = watchman_service.get_watchman_report(20.0, 85.0, years=5)
         dh = report["data_health"]
-        assert len(dh) == 13
+        assert len(dh) == 14
         assert dh["landslide_image_check"] == expected
         assert dh["prithvi_flood"] == "not_configured"
         assert dh["fire_burn_scar"] == "not_configured"
+        assert dh["heatwave_forecast"] == "not_configured"
         assert dh["weathernext_cyclones"] == "not_configured"
