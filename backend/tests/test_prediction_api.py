@@ -1195,3 +1195,279 @@ def test_primary_predictor_lightning_cape_and_missing():
     )
     assert pp_none["lightning"]["confidence"] == "unavailable"
     assert pp_none["lightning"]["data"]["experimental"] is True
+
+
+def _mock_predict_offline(monkeypatch):
+    """Isolate POST /api/predict from all network/external services for deterministic tests."""
+    import pandas as pd
+    from api import prediction_routes
+    from api.rate_limit import limiter
+
+    prediction_routes.PREDICTION_CACHE.clear()
+    limiter.reset()
+
+    monkeypatch.setattr(
+        prediction_routes.weather_collector,
+        "get_current_weather",
+        lambda lat, lon: {
+            "temperature": 29.0,
+            "humidity": 65.0,
+            "pressure": 1011.0,
+            "wind_speed": 12.0,
+            "wind_gusts": 20.0,
+            "soil_moisture": 0.24,
+            "rain_1h": 0.0,
+            "forecast_rain_24h": 0.0,
+            "elevation": 45.0,
+            "cape": 400.0,
+            "lifted_index": -1.0,
+            "convective_inhibition": 50.0,
+            "weather_condition": "Clear",
+            "location": {"lat": lat, "lon": lon},
+            "source": "TestMock",
+        },
+    )
+    monkeypatch.setattr(
+        prediction_routes.weather_collector,
+        "get_historical_weather",
+        lambda lat, lon, days_back=30: pd.DataFrame(),
+    )
+    monkeypatch.setattr(
+        prediction_routes.weather_collector,
+        "calculate_weather_changes",
+        lambda df: {},
+    )
+    monkeypatch.setattr(
+        prediction_routes.satellite_collector,
+        "get_nasa_firms_data",
+        lambda lat, lon, radius_km=50: [],
+    )
+    monkeypatch.setattr(
+        prediction_routes.satellite_collector,
+        "get_real_satellite_data",
+        lambda lat, lon: {
+            "source": "TestMock",
+            "data_quality": "LIVE_TELEMETRY",
+            "indices": {"ndvi": None, "ndwi": None},
+            "analysis": {"thermal": {"hotspot_count": 0, "fire_risk": "LOW"}},
+        },
+    )
+    monkeypatch.setattr(
+        prediction_routes.real_shelter_finder,
+        "get_nearest_shelters",
+        lambda *a, **kw: [],
+    )
+    monkeypatch.setattr(
+        prediction_routes.terrain_service,
+        "get_terrain_profile",
+        lambda *a, **kw: {
+            "elevation_m": 45.0,
+            "slope_deg": 2.0,
+            "slope_available": True,
+            "terrain_source": "TestMock",
+        },
+    )
+
+    async def _fake_gdacs(*a, **kw):
+        return {
+            "active_nearby": False,
+            "nearest_storm_name": None,
+            "category": None,
+            "max_wind_kmh": None,
+            "alert_level": None,
+            "distance_km": None,
+            "landfall_eta_hours": None,
+            "cone_includes_location": False,
+            "raw_source_url": None,
+        }
+
+    async def _fake_sachet(*a, **kw):
+        return {
+            "source": "NDMA SACHET (CAP v1.2)",
+            "coverage": "india",
+            "status": "ok",
+            "active_alert_count": 0,
+            "expired_omitted": 0,
+            "matched_alerts": [],
+        }
+
+    async def _fake_spei(*a, **kw):
+        return None
+
+    monkeypatch.setattr(prediction_routes, "get_cyclone_summary_for_location", _fake_gdacs)
+    monkeypatch.setattr(prediction_routes, "get_official_alerts_for_location", _fake_sachet)
+    monkeypatch.setattr(prediction_routes, "get_cached_spei_summary", _fake_spei)
+    monkeypatch.setattr(
+        prediction_routes,
+        "get_lhasa_hazard",
+        lambda lat, lon: {
+            "source": "unavailable",
+            "model": "NASA LHASA v2 (XGBoost NRT)",
+            "status": "not_synced",
+            "probability": None,
+            "risk_class": None,
+            "data_date": None,
+            "location": {"lat": lat, "lon": lon},
+        },
+    )
+    monkeypatch.setattr(
+        prediction_routes.weathernext_service,
+        "get_weathernext_cyclone_summary",
+        lambda lat, lon, timeout=6.0: prediction_routes.weathernext_service._base_summary(
+            status="not_configured", available=False
+        ),
+    )
+    monkeypatch.setattr(
+        prediction_routes.gfm_service,
+        "get_gfm_flood_extent",
+        lambda lat, lon, days=5: {
+            "source": prediction_routes.gfm_service.GFM_SOURCE_LABEL,
+            "status": "unavailable",
+            "confidence": "unavailable",
+            "data": None,
+        },
+    )
+    monkeypatch.setattr(
+        prediction_routes.exposure_engine,
+        "compute_impact_risk",
+        lambda score, lat, lon, name: {
+            "impact_score": score,
+            "exposure": {},
+            "vulnerability": {},
+        },
+    )
+    return prediction_routes
+
+
+def _assert_8_hazard_contract(pp: dict) -> None:
+    expected_hazards = {
+        "cyclone",
+        "drought",
+        "fire",
+        "flood",
+        "heatwave",
+        "landslide",
+        "lightning",
+        "storm_surge",
+    }
+    assert set(pp.keys()) == expected_hazards
+
+    base_keys = {"source", "confidence", "data", "technology"}
+    cyclone_allowed = base_keys | {"sources", "additional_sources"}
+    valid_conf = {"high", "medium", "low", "unavailable"}
+
+    for h, entry in pp.items():
+        if h == "cyclone":
+            assert base_keys.issubset(entry.keys())
+            assert set(entry.keys()).issubset(cyclone_allowed)
+        else:
+            assert set(entry.keys()) == base_keys, f"{h} keys drift: {set(entry.keys())}"
+        assert "experimental" not in entry, f"{h} must not have top-level experimental"
+        assert entry["confidence"] in valid_conf, f"{h} invalid confidence: {entry['confidence']}"
+        assert isinstance(entry["technology"], dict) and entry["technology"], f"{h} empty technology"
+
+    for h in ("heatwave", "drought", "lightning"):
+        entry = pp[h]
+        assert isinstance(entry["data"], dict)
+        assert entry["data"]["experimental"] is True
+        assert "probability" not in entry
+        assert "probability" not in entry["data"]
+
+    assert pp["cyclone"]["source"] == "GDACS"
+    assert pp["storm_surge"]["source"] == "GDACS"
+    assert pp["flood"]["source"] == "GloFAS"
+    assert pp["fire"]["source"] == "NASA FIRMS"
+    assert pp["landslide"]["source"] == "NASA LHASA v2 (XGBoost NRT)"
+
+
+def test_primary_predictor_8_hazard_contract_invariants(monkeypatch):
+    _mock_predict_offline(monkeypatch)
+    resp = client.post(
+        "/api/predict",
+        json={"lat": 20.2961, "lon": 85.8245, "name": "Contract-Test"},
+    )
+    assert resp.status_code == 200
+    _assert_8_hazard_contract(resp.json()["primary_predictor"])
+
+
+def test_build_primary_predictor_handles_none_results():
+    from api import prediction_routes
+
+    pp = prediction_routes._build_primary_predictor(
+        None,
+        {},
+        None,
+        20.0,
+        85.0,
+        None,
+        lhasa_info=None,
+        weathernext_summary=None,
+        drought_result=None,
+        heatwave_result=None,
+        lightning_result=None,
+    )
+    _assert_8_hazard_contract(pp)
+    for h in ("drought", "heatwave", "lightning"):
+        assert pp[h]["confidence"] == "unavailable"
+        assert pp[h]["data"]["experimental"] is True
+
+
+def test_predict_spei_error_still_returns_200(monkeypatch):
+    pr = _mock_predict_offline(monkeypatch)
+
+    async def _spei_boom(*a, **kw):
+        raise RuntimeError("SPEI upstream boom")
+
+    monkeypatch.setattr(pr, "get_cached_spei_summary", _spei_boom)
+
+    resp = client.post(
+        "/api/predict",
+        json={"lat": 20.31, "lon": 85.81, "name": "SPEI-Error-Test"},
+    )
+    assert resp.status_code == 200
+    pp = resp.json()["primary_predictor"]
+    _assert_8_hazard_contract(pp)
+    assert pp["drought"]["confidence"] == "low"
+    assert "fallback" in pp["drought"]["data"]["spei_source"].lower()
+    assert "fallback" in pp["drought"]["data"]["note"].lower()
+
+
+def test_predict_lhasa_and_weather_changes_errors_still_return_200(monkeypatch):
+    pr = _mock_predict_offline(monkeypatch)
+
+    def _lhasa_boom(lat, lon):
+        raise RuntimeError("LHASA disk failure")
+
+    def _wc_boom(df):
+        raise KeyError("unexpected historical column")
+
+    monkeypatch.setattr(pr, "get_lhasa_hazard", _lhasa_boom)
+    monkeypatch.setattr(pr.weather_collector, "calculate_weather_changes", _wc_boom)
+
+    resp = client.post(
+        "/api/predict",
+        json={"lat": 20.32, "lon": 85.82, "name": "LHASA-WC-Error-Test"},
+    )
+    assert resp.status_code == 200
+    pp = resp.json()["primary_predictor"]
+    _assert_8_hazard_contract(pp)
+    assert pp["landslide"]["confidence"] == "unavailable"
+    assert pp["landslide"]["data"] is None
+
+
+def test_predict_fallback_to_physics_engine_keeps_8_hazard_contract(monkeypatch):
+    pr = _mock_predict_offline(monkeypatch)
+
+    def _pred_boom(*a, **kw):
+        raise RuntimeError("MultiModalPredictor exploded")
+
+    monkeypatch.setattr(pr.predictor, "predict_all_disasters", _pred_boom)
+
+    resp = client.post(
+        "/api/predict",
+        json={"lat": 20.33, "lon": 85.83, "name": "Physics-Fallback-Test"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["model_source"] == "physics_fallback"
+    _assert_8_hazard_contract(body["primary_predictor"])
