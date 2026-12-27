@@ -51,6 +51,10 @@ services:
         sync: false
       - key: BURNSCAR_TOKEN
         sync: false
+      - key: LANDSLIDE_SEG_ENDPOINT
+        sync: false
+      - key: LANDSLIDE_SEG_TOKEN
+        sync: false
       - key: PORT
         value: 10000
       - key: PYTHONUNBUFFERED

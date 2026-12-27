@@ -26,7 +26,7 @@ import requests
 
 from data_collectors.satellite_collector import SatelliteDataCollector
 from data_collectors.weather_collector import WeatherDataCollector
-from services import burnscar_service, gdacs_service, lhasa_service, prithvi_service, sachet_service, spei_service, weathernext_service
+from services import burnscar_service, gdacs_service, landslide_seg_service, lhasa_service, prithvi_service, sachet_service, spei_service, weathernext_service
 from services.circuit_breaker import breakers
 from services.river_gauge_service import RiverGaugeService, classify_discharge_status
 
@@ -540,6 +540,15 @@ def _get_current_signals(lat: float, lon: float) -> Dict[str, Any]:
     except Exception as exc:
         logger.debug("Watchman Prithvi burn-scar fetch failed: %s", type(exc).__name__)
 
+    # 12) Optional experimental landslide segmentation image check (for data_health only;
+    # instant no-op returning status='not_configured' when endpoint is unset).
+    try:
+        ls_res = landslide_seg_service.get_landslide_image_check(lat, lon, timeout=6.0)
+        if isinstance(ls_res, dict):
+            out["landslide_image_check"] = ls_res
+    except Exception as exc:
+        logger.debug("Watchman landslide segmentation fetch failed: %s", type(exc).__name__)
+
     return out
 
 
@@ -693,6 +702,16 @@ def _build_data_health(
     else:
         burnscar_health = "unavailable"
 
+    ls_seg = current.get("landslide_image_check")
+    if not isinstance(ls_seg, dict):
+        landslide_seg_health = "not_configured"
+    elif ls_seg.get("status") == "ok":
+        landslide_seg_health = "ok"
+    elif ls_seg.get("status") == "not_configured":
+        landslide_seg_health = "not_configured"
+    else:
+        landslide_seg_health = "unavailable"
+
     # CAPE live value exists in forecast; archive daily baseline is NOT available (GAP).
     has_live_cape = isinstance(cw, dict) and _safe_float(cw.get("cape")) is not None
     cape_health = "stale" if has_live_cape else "unavailable"
@@ -707,6 +726,7 @@ def _build_data_health(
         "firms": firms_health,
         "fire_burn_scar": burnscar_health,
         "lhasa": lhasa_health,
+        "landslide_image_check": landslide_seg_health,
         "sachet": sachet_health,
         "spei": spei_health,
         "cape": cape_health,
