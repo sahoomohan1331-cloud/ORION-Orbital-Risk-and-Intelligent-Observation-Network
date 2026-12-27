@@ -632,8 +632,25 @@ def test_primary_predictor_present():
         assert isinstance(tech.get("machines"), list) and len(tech["machines"]) > 0
         assert isinstance(tech.get("upstream_chain"), str) and len(tech["upstream_chain"]) > 0
         assert "provenance_label" not in tech
-    for non_feed in ("heatwave", "drought", "lightning"):
-        assert non_feed not in pp, f"{non_feed} should not be in primary_predictor"
+    expected_rule_sources = {
+        "drought": "SPEI (Open-Meteo) / soil-moisture rule (experimental)",
+        "heatwave": "Rule engine — heat index (experimental)",
+        "lightning": "Rule engine — CAPE/LI/CIN (experimental)",
+    }
+    for hazard_key, expected_source in expected_rule_sources.items():
+        assert hazard_key in pp, f"{hazard_key} must be present in primary_predictor"
+        entry = pp[hazard_key]
+        assert entry["source"] == expected_source
+        assert entry["confidence"] in ("high", "medium", "low", "unavailable")
+        assert "experimental" not in entry, f"{hazard_key} must keep top-level keys uniform"
+        assert "probability" not in entry
+        assert isinstance(entry.get("data"), dict)
+        assert entry["data"]["experimental"] is True
+        assert "probability" not in entry["data"]
+        tech = entry.get("technology")
+        assert isinstance(tech, dict), f"{hazard_key} missing technology metadata"
+        assert isinstance(tech.get("machines"), list) and len(tech["machines"]) > 0
+        assert isinstance(tech.get("upstream_chain"), str) and len(tech["upstream_chain"]) > 0
 
     assert "hazard_technology" in data
     ht = data["hazard_technology"]
@@ -1041,3 +1058,140 @@ def test_predict_lightning_uses_live_cape_and_honest_fallback():
     assert missing["cape_jkg"] is None
     assert missing["lifted_index"] is None
     assert any("CAPE unavailable" in r for r in missing["reasons"])
+
+
+def test_primary_predictor_drought_spei_and_unavailable():
+    from api import prediction_routes
+
+    # Both SPEI-1 & SPEI-3 + baseline years -> "high" (data availability, even when severity is normal)
+    pp_full = prediction_routes._build_primary_predictor(
+        None, {}, None, 20.0, 85.0, 10.0,
+        drought_result={
+            "risk_level": "LOW",
+            "spei_1": 0.1,
+            "spei_3": 0.2,
+            "spei_class": "NEAR_NORMAL",
+            "spei_source": "open_meteo_fao56",
+            "spei_baseline_years": 5,
+            "soil_moisture": 0.28,
+            "precip_sum_30d": 60.0,
+        },
+    )
+    dr_full = pp_full["drought"]
+    assert dr_full["source"] == "SPEI (Open-Meteo) / soil-moisture rule (experimental)"
+    assert dr_full["confidence"] == "high"
+    assert dr_full["data"]["experimental"] is True
+    assert "experimental" not in dr_full
+    assert "probability" not in dr_full["data"]
+
+    # Partial SPEI (missing baseline years or single index) -> "medium"
+    pp_partial = prediction_routes._build_primary_predictor(
+        None, {}, None, 20.0, 85.0, 10.0,
+        drought_result={
+            "risk_level": "HIGH",
+            "spei_1": -1.8,
+            "spei_3": None,
+            "spei_class": "SEVERELY_DRY",
+            "spei_baseline_years": None,
+        },
+    )
+    assert pp_partial["drought"]["confidence"] == "medium"
+
+    # Rule-only fallback (SPEI None, soil_moisture/precip present) -> "low" + explicit fallback note
+    pp_fb = prediction_routes._build_primary_predictor(
+        None, {}, None, 20.0, 85.0, 10.0,
+        drought_result={
+            "risk_level": "MODERATE",
+            "spei_1": None,
+            "spei_3": None,
+            "soil_moisture": 0.19,
+            "precip_sum_30d": 12.0,
+        },
+    )
+    dr_fb = pp_fb["drought"]
+    assert dr_fb["confidence"] == "low"
+    assert "fallback" in dr_fb["data"]["spei_source"].lower()
+    assert "fallback" in dr_fb["data"]["note"].lower()
+    assert dr_fb["data"]["experimental"] is True
+
+    # All inputs missing -> "unavailable"
+    pp_none = prediction_routes._build_primary_predictor(
+        None, {}, None, 20.0, 85.0, 10.0, drought_result={}
+    )
+    assert pp_none["drought"]["confidence"] == "unavailable"
+    assert pp_none["drought"]["data"]["experimental"] is True
+
+
+def test_primary_predictor_heatwave_rule_and_missing():
+    from api import prediction_routes
+
+    pp_ok = prediction_routes._build_primary_predictor(
+        None, {}, None, 20.0, 85.0, 10.0,
+        heatwave_result={
+            "risk_level": "HIGH",
+            "heat_index": 41.2,
+            "heat_index_f": 106.2,
+            "temp_anomaly_7d": 5.4,
+        },
+    )
+    hw_ok = pp_ok["heatwave"]
+    assert hw_ok["source"] == "Rule engine — heat index (experimental)"
+    assert hw_ok["confidence"] == "low"
+    assert hw_ok["data"]["experimental"] is True
+    assert hw_ok["data"]["risk_level"] == "HIGH"
+    assert "experimental" not in hw_ok
+    assert "probability" not in hw_ok["data"]
+
+    pp_missing = prediction_routes._build_primary_predictor(
+        None, {}, None, 20.0, 85.0, 10.0, heatwave_result={}
+    )
+    assert pp_missing["heatwave"]["confidence"] == "unavailable"
+    assert pp_missing["heatwave"]["data"]["experimental"] is True
+
+
+def test_primary_predictor_lightning_cape_and_missing():
+    from api import prediction_routes
+
+    # CAPE present -> "low" (experimental rule)
+    pp_cape = prediction_routes._build_primary_predictor(
+        None, {}, None, 20.0, 85.0, 10.0,
+        lightning_result={
+            "risk_level": "HIGH",
+            "cape_jkg": 2600.0,
+            "lifted_index": -4.5,
+            "convective_inhibition_jkg": 20.0,
+            "cape_source": "open_meteo_forecast",
+            "dew_point_c": 23.0,
+            "wind_gusts_kmh": 50.0,
+        },
+    )
+    lt_cape = pp_cape["lightning"]
+    assert lt_cape["source"] == "Rule engine — CAPE/LI/CIN (experimental)"
+    assert lt_cape["confidence"] == "low"
+    assert lt_cape["data"]["experimental"] is True
+    assert lt_cape["data"]["cape_source"] == "open_meteo_forecast"
+    assert "experimental" not in lt_cape
+    assert "probability" not in lt_cape["data"]
+
+    # No CAPE, but dew-point/temp fallback produced a result -> "low" + explicit fallback note
+    pp_fb = prediction_routes._build_primary_predictor(
+        None, {}, None, 20.0, 85.0, 10.0,
+        lightning_result={
+            "risk_level": "MODERATE",
+            "cape_jkg": None,
+            "dew_point_c": 22.1,
+            "wind_gusts_kmh": 32.0,
+        },
+    )
+    lt_fb = pp_fb["lightning"]
+    assert lt_fb["confidence"] == "low"
+    assert "fallback" in lt_fb["data"]["cape_source"].lower()
+    assert "fallback" in lt_fb["data"]["note"].lower()
+    assert lt_fb["data"]["experimental"] is True
+
+    # Neither CAPE nor fallback result -> "unavailable"
+    pp_none = prediction_routes._build_primary_predictor(
+        None, {}, None, 20.0, 85.0, 10.0, lightning_result={}
+    )
+    assert pp_none["lightning"]["confidence"] == "unavailable"
+    assert pp_none["lightning"]["data"]["experimental"] is True
