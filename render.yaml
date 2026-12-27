@@ -47,6 +47,10 @@ services:
         sync: false
       - key: PRITHVI_TOKEN
         sync: false
+      - key: BURNSCAR_ENDPOINT
+        sync: false
+      - key: BURNSCAR_TOKEN
+        sync: false
       - key: PORT
         value: 10000
       - key: PYTHONUNBUFFERED

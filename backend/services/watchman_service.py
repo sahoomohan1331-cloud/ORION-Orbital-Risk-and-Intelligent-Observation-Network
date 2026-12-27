@@ -26,7 +26,7 @@ import requests
 
 from data_collectors.satellite_collector import SatelliteDataCollector
 from data_collectors.weather_collector import WeatherDataCollector
-from services import gdacs_service, lhasa_service, prithvi_service, sachet_service, spei_service, weathernext_service
+from services import burnscar_service, gdacs_service, lhasa_service, prithvi_service, sachet_service, spei_service, weathernext_service
 from services.circuit_breaker import breakers
 from services.river_gauge_service import RiverGaugeService, classify_discharge_status
 
@@ -531,6 +531,15 @@ def _get_current_signals(lat: float, lon: float) -> Dict[str, Any]:
     except Exception as exc:
         logger.debug("Watchman Prithvi fetch failed: %s", type(exc).__name__)
 
+    # 11) Optional experimental Prithvi-EO-2.0 burn-scar mask (for data_health only;
+    # instant no-op returning status='not_configured' when endpoint is unset).
+    try:
+        bs_res = burnscar_service.get_burnscar_mask(lat, lon, timeout=6.0)
+        if isinstance(bs_res, dict):
+            out["fire_burn_scar"] = bs_res
+    except Exception as exc:
+        logger.debug("Watchman Prithvi burn-scar fetch failed: %s", type(exc).__name__)
+
     return out
 
 
@@ -674,6 +683,16 @@ def _build_data_health(
     else:
         prithvi_health = "unavailable"
 
+    bs = current.get("fire_burn_scar")
+    if not isinstance(bs, dict):
+        burnscar_health = "not_configured"
+    elif bs.get("status") == "ok":
+        burnscar_health = "ok"
+    elif bs.get("status") == "not_configured":
+        burnscar_health = "not_configured"
+    else:
+        burnscar_health = "unavailable"
+
     # CAPE live value exists in forecast; archive daily baseline is NOT available (GAP).
     has_live_cape = isinstance(cw, dict) and _safe_float(cw.get("cape")) is not None
     cape_health = "stale" if has_live_cape else "unavailable"
@@ -686,6 +705,7 @@ def _build_data_health(
         "glofas": glofas_health,
         "prithvi_flood": prithvi_health,
         "firms": firms_health,
+        "fire_burn_scar": burnscar_health,
         "lhasa": lhasa_health,
         "sachet": sachet_health,
         "spei": spei_health,
