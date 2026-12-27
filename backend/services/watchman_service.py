@@ -26,7 +26,17 @@ import requests
 
 from data_collectors.satellite_collector import SatelliteDataCollector
 from data_collectors.weather_collector import WeatherDataCollector
-from services import burnscar_service, gdacs_service, landslide_seg_service, lhasa_service, prithvi_service, sachet_service, spei_service, weathernext_service
+from services import (
+    burnscar_service,
+    gdacs_service,
+    heatwave_forecast_service,
+    landslide_seg_service,
+    lhasa_service,
+    prithvi_service,
+    sachet_service,
+    spei_service,
+    weathernext_service,
+)
 from services.circuit_breaker import breakers
 from services.river_gauge_service import RiverGaugeService, classify_discharge_status
 
@@ -549,6 +559,15 @@ def _get_current_signals(lat: float, lon: float) -> Dict[str, Any]:
     except Exception as exc:
         logger.debug("Watchman landslide segmentation fetch failed: %s", type(exc).__name__)
 
+    # 13) Optional experimental multi-horizon heatwave forecast (for data_health only;
+    # instant no-op returning status='not_configured' when endpoint is unset).
+    try:
+        hw_res = heatwave_forecast_service.get_heatwave_forecast(lat, lon, timeout=6.0)
+        if isinstance(hw_res, dict):
+            out["heatwave_forecast"] = hw_res
+    except Exception as exc:
+        logger.debug("Watchman heatwave forecast fetch failed: %s", type(exc).__name__)
+
     return out
 
 
@@ -712,6 +731,16 @@ def _build_data_health(
     else:
         landslide_seg_health = "unavailable"
 
+    hw_fc = current.get("heatwave_forecast")
+    if not isinstance(hw_fc, dict):
+        heatwave_fc_health = "not_configured"
+    elif hw_fc.get("status") == "ok":
+        heatwave_fc_health = "ok"
+    elif hw_fc.get("status") == "not_configured":
+        heatwave_fc_health = "not_configured"
+    else:
+        heatwave_fc_health = "unavailable"
+
     # CAPE live value exists in forecast; archive daily baseline is NOT available (GAP).
     has_live_cape = isinstance(cw, dict) and _safe_float(cw.get("cape")) is not None
     cape_health = "stale" if has_live_cape else "unavailable"
@@ -727,6 +756,7 @@ def _build_data_health(
         "fire_burn_scar": burnscar_health,
         "lhasa": lhasa_health,
         "landslide_image_check": landslide_seg_health,
+        "heatwave_forecast": heatwave_fc_health,
         "sachet": sachet_health,
         "spei": spei_health,
         "cape": cape_health,
