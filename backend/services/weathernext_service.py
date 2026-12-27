@@ -20,6 +20,7 @@ GDACS always remains ORION's primary cyclone source.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
@@ -79,10 +80,20 @@ def _base_summary(status: str, available: bool = False) -> Dict[str, Any]:
         "status": status,
         "source": WEATHERNEXT_SOURCE_ID,
         "experimental": True,
+        "has_probability": False,
         "diagnostics": {},
         "nearest_storm": None,
         "note": WEATHERNEXT_NOTE,
     }
+
+
+def _has_numeric_probability(payload: Any) -> bool:
+    if not isinstance(payload, dict) or "probability" not in payload:
+        return False
+    val = payload.get("probability")
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return False
+    return math.isfinite(float(val))
 
 
 def _strip_probability_keys(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -95,14 +106,19 @@ def _normalize_payload(raw: Any) -> Dict[str, Any]:
         raise ValueError("WeatherNext response payload must be a JSON object")
 
     raw_diag = raw.get("diagnostics")
-    diagnostics = _strip_probability_keys(raw_diag) if isinstance(raw_diag, dict) else {}
-
     raw_storm = raw.get("nearest_storm")
+    has_prob = (
+        _has_numeric_probability(raw)
+        or _has_numeric_probability(raw_diag)
+        or _has_numeric_probability(raw_storm)
+    )
+    diagnostics = _strip_probability_keys(raw_diag) if isinstance(raw_diag, dict) else {}
     nearest_storm: Optional[Dict[str, Any]] = (
         _strip_probability_keys(raw_storm) if isinstance(raw_storm, dict) else None
     )
 
     summary = _base_summary(status="ok", available=True)
+    summary["has_probability"] = has_prob
     summary["diagnostics"] = diagnostics
     summary["nearest_storm"] = nearest_storm
     return summary
