@@ -498,12 +498,28 @@ async def predict_disaster(request: Request, payload: PredictionRequest, backgro
         current_weather["terrain_source"] = terrain_profile.get("terrain_source", "Unavailable Offline")
         if spei_summary is not None:
             current_weather["spei"] = spei_summary
-        current_weather["lhasa"] = get_lhasa_hazard(lat, lon)
+        try:
+            current_weather["lhasa"] = get_lhasa_hazard(lat, lon)
+        except Exception as lhasa_err:
+            logger.warning("LHASA lookup failed (%s)", type(lhasa_err).__name__)
+            current_weather["lhasa"] = {
+                "source": "unavailable",
+                "model": "NASA LHASA v2 (XGBoost NRT)",
+                "status": "not_synced",
+                "probability": None,
+                "risk_class": None,
+                "data_date": None,
+                "location": {"lat": float(lat), "lon": float(lon)},
+            }
         if current_weather.get("elevation") is None and terrain_profile.get("elevation_m") is not None:
             current_weather["elevation"] = terrain_profile["elevation_m"]
         
         # Calculate weather changes
-        weather_changes = weather_collector.calculate_weather_changes(historical_weather)
+        try:
+            weather_changes = weather_collector.calculate_weather_changes(historical_weather)
+        except Exception as wc_err:
+            logger.warning("Weather change calculation failed (%s)", type(wc_err).__name__)
+            weather_changes = {}
         
         _sat_src = satellite_data.get('source', '') if isinstance(satellite_data, dict) else ''
         _sat_status = satellite_data.get('status', '') if isinstance(satellite_data, dict) else ''

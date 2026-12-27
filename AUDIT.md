@@ -704,3 +704,9 @@ Appended snapshot of verified changes shipped through `8b1b3ad` (CI #44 green):
 
 - Bumped `aiohttp` `3.14.3` → `3.14.4` and `Pillow` `12.2.0` → `13.0.0` in [`requirements.txt`](requirements.txt), clearing all fixable advisories in CI `pip-audit` / OSV (`aiohttp`: `0` advisories; `Pillow`: `88/89` cleared).
 - One upstream-unpatched advisory remains on `Pillow==13.0.0`: `CVE-2026-137940` (`GHSA-rr9w-vmjp-9cg9`, `ImageMath` integer division/modulo). ORION has zero `ImageMath` imports or calls; CI `pip-audit` remains report-only with no suppression.
+
+### Predictor resilience & 8-hazard contract hardening (Dec 2026)
+
+- Added two minimal `try/except` guards in [`backend/api/prediction_routes.py`](backend/api/prediction_routes.py) around `get_lhasa_hazard(lat, lon)` (falls back to existing `status="not_synced"` unavailable shape) and `weather_collector.calculate_weather_changes(historical_weather)` (falls back to `{}`) so neither can HTTP `500` `/api/predict`.
+- Added 8-hazard `primary_predictor` contract invariants and network-free fault-injection tests in [`backend/tests/test_prediction_api.py`](backend/tests/test_prediction_api.py) (SPEI error, LHASA/weather_changes errors, `None` kwargs, and `physics_fallback`).
+- `PredictionRequest.name` on `POST /api/predict` remains intentionally required (lat/lon-only requests return `422`).
