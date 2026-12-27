@@ -43,6 +43,10 @@ services:
         sync: false
       - key: WEATHERNEXT_TOKEN
         sync: false
+      - key: PRITHVI_ENDPOINT
+        sync: false
+      - key: PRITHVI_TOKEN
+        sync: false
       - key: PORT
         value: 10000
       - key: PYTHONUNBUFFERED
