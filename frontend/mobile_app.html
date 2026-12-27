@@ -2101,13 +2101,16 @@ function buildOfficialAlertsHtml(officialAlerts) {
 function buildPrimaryPredictorPanelHtml(data) {
     const pp = data && data.primary_predictor;
     if (!pp || typeof pp !== 'object') return '';
-    const order = ['cyclone', 'flood', 'fire', 'storm_surge', 'landslide'];
+    const order = ['cyclone', 'flood', 'fire', 'storm_surge', 'landslide', 'drought', 'heatwave', 'lightning'];
     const labels = {
         cyclone: 'Cyclone (GDACS)',
         flood: 'Flood (GloFAS)',
         fire: 'Fire (NASA FIRMS)',
         storm_surge: 'Storm Surge (GDACS)',
         landslide: 'Landslide (NASA LHASA v2)',
+        drought: 'Drought (SPEI / Rule)',
+        heatwave: 'Heatwave (Rule Engine)',
+        lightning: 'Lightning (Rule Engine)',
     };
     const confColors = {
         high: '#ef4444',
@@ -2123,6 +2126,7 @@ function buildPrimaryPredictorPanelHtml(data) {
         const cColor = confColors[conf] || '#94a3b8';
         const src = escapeHtml(entry.source || labels[key]);
         const d = entry.data || null;
+        const isExperimental = Boolean(d && d.experimental === true);
         const ruleData = data[key] || {};
         const ruleScore = typeof ruleData.confidence === 'number' ? ruleData.confidence.toFixed(2) : 'n/a';
         const tech = entry.technology && typeof entry.technology === 'object' ? entry.technology : null;
@@ -2130,6 +2134,42 @@ function buildPrimaryPredictorPanelHtml(data) {
 
         if (key === 'landslide' && (conf === 'unavailable' || !d)) {
             liveLine = 'LHASA unavailable (sync via fetch_lhasa.py)';
+        } else if (key === 'drought') {
+            if (conf === 'unavailable' || !d) {
+                liveLine = 'SPEI and soil-moisture/precipitation inputs unavailable';
+            } else if (d.spei_1 != null || d.spei_3 != null) {
+                const parts = [];
+                if (d.spei_1 != null) parts.push(`SPEI-1 ${Number(d.spei_1).toFixed(2)}`);
+                if (d.spei_3 != null) parts.push(`SPEI-3 ${Number(d.spei_3).toFixed(2)}`);
+                const cls = d.spei_class ? ` (${d.spei_class})` : '';
+                const srcTag = d.spei_source ? ` [${d.spei_source}]` : '';
+                liveLine = `${parts.join(', ')}${cls}${srcTag}`;
+            } else {
+                const fbSrc = d.spei_source ? ` [${d.spei_source}]` : '';
+                liveLine = `${d.note || 'SPEI unavailable — rule-only soil-moisture/precipitation fallback'}${fbSrc}`;
+            }
+        } else if (key === 'heatwave') {
+            if (conf === 'unavailable' || !d || d.heat_index_c == null) {
+                liveLine = 'Heat index input unavailable';
+            } else {
+                const anom = d.temp_anomaly_7d != null
+                    ? `, 7d anomaly ${Number(d.temp_anomaly_7d) >= 0 ? '+' : ''}${Number(d.temp_anomaly_7d).toFixed(1)} °C`
+                    : '';
+                const risk = d.risk_level ? `, risk ${d.risk_level}` : '';
+                liveLine = `Heat index ${Number(d.heat_index_c).toFixed(1)} °C${anom}${risk}`;
+            }
+        } else if (key === 'lightning') {
+            if (conf === 'unavailable' || !d) {
+                liveLine = 'CAPE/LI/CIN and fallback thermodynamics unavailable';
+            } else if (d.cape_jkg != null) {
+                const li = d.lifted_index != null ? `, LI ${Number(d.lifted_index).toFixed(1)}` : '';
+                const cin = d.convective_inhibition_jkg != null ? `, CIN ${Number(d.convective_inhibition_jkg).toFixed(0)} J/kg` : '';
+                const risk = d.risk_level ? `, risk ${d.risk_level}` : '';
+                liveLine = `CAPE ${Number(d.cape_jkg).toFixed(0)} J/kg${li}${cin}${risk}`;
+            } else {
+                const fbSrc = d.cape_source ? ` [${d.cape_source}]` : '';
+                liveLine = `${d.note || 'CAPE unavailable — dew-point/temperature fallback rule used'}${fbSrc}`;
+            }
         } else if (conf === 'unavailable' || !d) {
             liveLine = `${entry.source || labels[key]}: feed unavailable — rule check only`;
         } else if (key === 'cyclone') {
@@ -2154,15 +2194,20 @@ function buildPrimaryPredictorPanelHtml(data) {
         const signalHtml = tech && tech.upstream_chain
             ? `<div style="font-size:10px; color:#cbd5e1; margin-top:2px; font-family:var(--font-mono);">${escapeHtml(liveLine)}</div>`
             : '';
+        const expBadge = isExperimental
+            ? `<span style="font-family:var(--font-mono); font-size:9px; text-transform:uppercase; color:#f59e0b; border:1px solid rgba(245,158,11,0.45); background:rgba(245,158,11,0.10); padding:1px 4px; border-radius:3px; margin-left:4px;">EXPERIMENTAL</span>`
+            : '';
 
-        const supportText = (key === 'landslide' && (ruleData.method === 'external_ml' || ruleData.lhasa_applied === true))
-            ? `Supporting local rule score: ${ruleScore}`
-            : `Local rule check: ${ruleScore}`;
+        const supportText = (isExperimental && d && d.note)
+            ? d.note
+            : (key === 'landslide' && (ruleData.method === 'external_ml' || ruleData.lhasa_applied === true))
+                ? `Supporting local rule score: ${ruleScore}`
+                : `Local rule check: ${ruleScore}`;
 
         return `
             <div class="pp-row">
                 <div class="pp-row-head">
-                    <span class="pp-source">${escapeHtml(labels[key])} <span style="color:var(--text-dim); font-weight:400;">via ${src}</span></span>
+                    <span class="pp-source">${escapeHtml(labels[key])} <span style="color:var(--text-dim); font-weight:400;">via ${src}</span>${expBadge}</span>
                     <span class="pp-conf" style="color:${cColor}; border-color:${cColor}55;">${escapeHtml(conf)}</span>
                 </div>
                 <div style="font-size:11px; color:var(--text-primary); margin-top:3px;">${escapeHtml(headline)}</div>
