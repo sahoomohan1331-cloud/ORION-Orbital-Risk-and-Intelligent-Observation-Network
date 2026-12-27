@@ -24,7 +24,7 @@ from services.gdacs_service import get_cyclone_summary_for_location, _haversine_
 from services.sachet_service import get_official_alerts_for_location
 from services.spei_service import get_cached_spei_summary, get_spei_summary_for_location
 from services.lhasa_service import ensure_lhasa_data, get_lhasa_hazard
-from services import gfm_service, prithvi_service, watchman_service, weathernext_service
+from services import burnscar_service, gfm_service, prithvi_service, watchman_service, weathernext_service
 from services.technology_map import (
     HAZARD_TECHNOLOGY,
     get_all_technology_metadata,
@@ -685,6 +685,19 @@ async def predict_disaster(request: Request, payload: PredictionRequest, backgro
                 status="unavailable", confidence="unavailable"
             )
 
+        # Optional experimental Prithvi-EO-2.0 optical burn-scar mask (top-level sibling).
+        # Additive only — instant no-op when BURNSCAR_ENDPOINT is unset.
+        try:
+            predictions['fire_burn_scar'] = await asyncio.wait_for(
+                asyncio.to_thread(burnscar_service.get_burnscar_mask, lat, lon, 6.0),
+                timeout=6.5,
+            )
+        except Exception as bs_err:
+            logger.warning("Prithvi fire_burn_scar unavailable (%s)", type(bs_err).__name__)
+            predictions['fire_burn_scar'] = burnscar_service._base_response(
+                status="unavailable", confidence="unavailable"
+            )
+
         # ═══════════════════════════════════════════════════════════════
         # IMPACT-BASED RISK: Hazard x Exposure x Vulnerability
         # This is the core philosophical requirement of the problem
@@ -950,6 +963,24 @@ async def get_flood_water_mask(request: Request, lat: float, lon: float):
     except Exception as exc:
         logger.warning("Prithvi flood-water-mask route error (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Flood water mask feed temporarily unavailable") from None
+
+
+@router.get("/api/fire-burn-scar")
+@limiter.limit("20/minute")
+async def get_fire_burn_scar(request: Request, lat: float, lon: float):
+    """Return optional experimental Prithvi-EO-2.0 optical burn-scar mask for a coordinate."""
+    if lat < -90.0 or lat > 90.0 or lon < -180.0 or lon > 180.0:
+        raise HTTPException(status_code=422, detail="lat must be in [-90, 90] and lon in [-180, 180]")
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(burnscar_service.get_burnscar_mask, lat, lon, 6.0),
+            timeout=6.5,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Prithvi fire-burn-scar route error (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Fire burn-scar mask feed temporarily unavailable") from None
 
 
 @router.get("/api/watchman")

@@ -117,3 +117,13 @@ Prithvi-EO-2.0-300M-TL-Sen1Floods11 flood segmentation is **BLOCKED** for Render
 - **Current state:** Integrated cleanly as an optional, additive, `experimental: true` HTTP feed (`backend/services/weathernext_service.py`) controlled by optional `WEATHERNEXT_ENDPOINT` / `WEATHERNEXT_TOKEN`. Returns `status="not_configured"` immediately with zero network calls when unset.
 - **GDACS status:** Remains the authoritative primary cyclone and storm-surge source.
 - **Unblock path:** Deploy a dedicated external GPU/high-RAM WeatherNext inference service accepting `{"lat", "lon"}` and returning `{"diagnostics", "nearest_storm"}`, then configure `WEATHERNEXT_ENDPOINT` (and `WEATHERNEXT_TOKEN` if authenticated) in Render environment settings.
+
+
+## 8. Prithvi-EO-2.0-300M-BurnScars — BLOCKED for Render free tier (2026-12-27)
+
+`ibm-nasa-geospatial/Prithvi-EO-2.0-300M-BurnScars` (`apache-2.0`, `gated: false`) cannot run in-process on Render free tier (~512 MB RAM):
+- Weights: `1.30 GB` (`1,297,798,380` bytes `.pt`) + PyTorch/TerraTorch stack exceeds Render free-tier RAM/CPU.
+- Inference: no hosted Hugging Face serverless Inference API (`inference=None`).
+- Sensor limitation: optical Sentinel-2 is cloud-blind and smoke-obscured during active wildfire plumes and monsoon cover.
+- **Current state:** Option A external-endpoint contract added (`backend/services/burnscar_service.py`, `docs/BURNSCAR_CONTRACT.md`, `scripts/validate_burnscar.py`). Production returns `status="not_configured"` honestly until `BURNSCAR_ENDPOINT` is configured on a GPU/high-RAM worker.
+- **Authoritative feed:** `NASA FIRMS` active thermal hotspots remain `primary_predictor.fire`.

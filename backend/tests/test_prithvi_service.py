@@ -338,6 +338,7 @@ def test_watchman_data_health_includes_prithvi_11_keys(monkeypatch):
         watchman_service.clear_watchman_caches()
         report = watchman_service.get_watchman_report(20.0, 85.0, years=5)
         dh = report["data_health"]
-        assert len(dh) == 11
+        assert len(dh) == 12
         assert dh["prithvi_flood"] == expected
+        assert dh["fire_burn_scar"] == "not_configured"
         assert dh["weathernext_cyclones"] == "not_configured"
