@@ -24,7 +24,7 @@ from services.gdacs_service import get_cyclone_summary_for_location, _haversine_
 from services.sachet_service import get_official_alerts_for_location
 from services.spei_service import get_cached_spei_summary, get_spei_summary_for_location
 from services.lhasa_service import ensure_lhasa_data, get_lhasa_hazard
-from services import burnscar_service, gfm_service, prithvi_service, watchman_service, weathernext_service
+from services import burnscar_service, gfm_service, landslide_seg_service, prithvi_service, watchman_service, weathernext_service
 from services.technology_map import (
     HAZARD_TECHNOLOGY,
     get_all_technology_metadata,
@@ -698,6 +698,19 @@ async def predict_disaster(request: Request, payload: PredictionRequest, backgro
                 status="unavailable", confidence="unavailable"
             )
 
+        # Optional experimental optical landslide segmentation check (top-level sibling).
+        # Additive only — instant no-op when LANDSLIDE_SEG_ENDPOINT is unset.
+        try:
+            predictions['landslide_image_check'] = await asyncio.wait_for(
+                asyncio.to_thread(landslide_seg_service.get_landslide_image_check, lat, lon, 6.0),
+                timeout=6.5,
+            )
+        except Exception as ls_err:
+            logger.warning("Landslide image_check unavailable (%s)", type(ls_err).__name__)
+            predictions['landslide_image_check'] = landslide_seg_service._base_response(
+                status="unavailable", confidence="unavailable"
+            )
+
         # ═══════════════════════════════════════════════════════════════
         # IMPACT-BASED RISK: Hazard x Exposure x Vulnerability
         # This is the core philosophical requirement of the problem
@@ -981,6 +994,24 @@ async def get_fire_burn_scar(request: Request, lat: float, lon: float):
     except Exception as exc:
         logger.warning("Prithvi fire-burn-scar route error (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Fire burn-scar mask feed temporarily unavailable") from None
+
+
+@router.get("/api/landslide-image-check")
+@limiter.limit("20/minute")
+async def get_landslide_image_check_route(request: Request, lat: float, lon: float):
+    """Return optional experimental optical landslide segmentation check for a coordinate."""
+    if lat < -90.0 or lat > 90.0 or lon < -180.0 or lon > 180.0:
+        raise HTTPException(status_code=422, detail="lat must be in [-90, 90] and lon in [-180, 180]")
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(landslide_seg_service.get_landslide_image_check, lat, lon, 6.0),
+            timeout=6.5,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Landslide image-check route error (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Landslide image-check feed temporarily unavailable") from None
 
 
 @router.get("/api/watchman")

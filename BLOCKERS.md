@@ -127,3 +127,11 @@ Prithvi-EO-2.0-300M-TL-Sen1Floods11 flood segmentation is **BLOCKED** for Render
 - Sensor limitation: optical Sentinel-2 is cloud-blind and smoke-obscured during active wildfire plumes and monsoon cover.
 - **Current state:** Option A external-endpoint contract added (`backend/services/burnscar_service.py`, `docs/BURNSCAR_CONTRACT.md`, `scripts/validate_burnscar.py`). Production returns `status="not_configured"` honestly until `BURNSCAR_ENDPOINT` is configured on a GPU/high-RAM worker.
 - **Authoritative feed:** `NASA FIRMS` active thermal hotspots remain `primary_predictor.fire`.
+
+
+## 9. Optical landslide segmentation check — BLOCKED for Render free tier (2026-12-27)
+
+`harshinde/DeepSlide_Models` (`mit`, `gated: false`, trained on `ibm-nasa-geospatial/Landslide4sense`; `deeplabv3.pth` `107 MB`) cannot run in-process on Render free tier (~512 MB RAM) once bundled with PyTorch/segmentation dependencies. Assessed alternative `srivassid/prithvi-landslide` (`mit`, `last.ckpt` `3.78 GB`, personal fine-tune) exceeds free-tier RAM by a wider margin; no hosted Hugging Face serverless Inference API exists (`inference=None`).
+- **Sensor limitation:** optical Sentinel-2/HLS imagery is cloud-blind during heavy monsoon rainfall that triggers landslides.
+- **Current state:** Option A external-endpoint contract added (`backend/services/landslide_seg_service.py`, `docs/LANDSLIDE_SEG_CONTRACT.md`, `scripts/validate_landslide_seg.py`). Production returns `status="not_configured"` honestly until `LANDSLIDE_SEG_ENDPOINT` is configured on an external worker.
+- **Authoritative feed:** `NASA LHASA v2 (XGBoost NRT)` remains `primary_predictor.landslide`.
