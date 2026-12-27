@@ -646,7 +646,7 @@ The system maintains two SQLite database files: `sdars_database.db` (root) and `
 
 ## 7. Recent hardening & features (Dec 2026)
 
-Appended snapshot of verified changes shipped through `8b1b3ad` (CI #44 green):
+Appended snapshot of verified changes shipped through `1ce63da` (PR #1–#4 merged; `8b1b3ad` baseline):
 
 - **`9ee1754` — Technology-chain metadata & UI:** Added `/api/hazards/technology` and `primary_predictor` technology-chain headlines (`machines -> processing -> upstream_chain`) with provenance badges across the 8 hazards; removed agency names from machine labels.
 - **`70d66ec` — Dashboard technology popups:** Added hover/focus `hazardTechPopover` details for all 8 hazard tiles plus tracked cities on the dashboard.
@@ -689,23 +689,23 @@ Appended snapshot of verified changes shipped through `8b1b3ad` (CI #44 green):
 - **Integration:** Exposed additively on `primary_predictor["cyclone"]` via `sources` and `additional_sources.weathernext_cyclones` (`experimental: true`, no `probability` field, explicit note `"Experimental HF cyclone model feed — not a replacement for GDACS."`), and in Watchman `data_health.weathernext_cyclones` (`ok` | `unavailable` | `not_configured`).
 - **Constraints & limits:** Render free tier (~512 MB RAM) cannot load the ~899 MB weights in-process, and ORION does not ingest 13-level global atmospheric state tensors directly. Uses plain `requests` with optional `WEATHERNEXT_ENDPOINT` / `WEATHERNEXT_TOKEN` (zero new dependencies), `<= 6s` timeout, 15-min TTL LRU cache (`5-min` negative cache), and circuit breaker `"weathernext_cyclones"` (`threshold=2`, `cooldown=180s`). Returns `status="not_configured"` honestly when unset (see `BLOCKERS.md` Section 7).
 
-### Explicit `primary_predictor` provenance for heatwave, drought, and lightning
+### Explicit `primary_predictor` provenance for heatwave, drought, and lightning (PR #1 — `d14b9b6`)
 
 - Extended `_build_primary_predictor` in [`backend/api/prediction_routes.py`](backend/api/prediction_routes.py) from 5 external-feed entries to all 8 hazards while keeping top-level entry keys uniform (`source`, `confidence`, `data`, `technology`) and placing `experimental: true` inside `data` for the 3 added entries.
 - **`drought`** (`"SPEI (Open-Meteo) / soil-moisture rule (experimental)"`): confidence reflects **data availability, not severity** — `"high"` when both `spei_1` and `spei_3` exist with baseline years, `"medium"` for partial SPEI, `"low"` for rule-only soil-moisture/precipitation fallback (explicitly noted in `data.spei_source` and `data.note`), and `"unavailable"` when all inputs are missing.
 - **`heatwave`** (`"Rule engine — heat index (experimental)"`): `"low"` whenever `heat_index` is computed; `"unavailable"` only when `heat_index` is missing.
 - **`lightning`** (`"Rule engine — CAPE/LI/CIN (experimental)"`): `"low"` when CAPE is present or when dew-point/temperature fallback produced a result (explicitly noted in `data.cape_source` and `data.note`); `"unavailable"` only when neither CAPE nor fallback result exists.
 - No scoring logic changed; existing 5 external feeds (GDACS, GloFAS, GFM, NASA FIRMS, NASA LHASA v2, plus additive WeatherNext) are untouched.
-- **UI parity (`feat/ui-primary-predictor-3-experimental`):**
+- **UI parity (PR #2 — `0419d47`):**
   - [`frontend/js/prediction.js`](frontend/js/prediction.js) and [`frontend/mobile_app.html`](frontend/mobile_app.html) now render all 8 `primary_predictor` entries with amber uppercase `EXPERIMENTAL` badges when `data.experimental === true`, null-safe live lines (`spei_1`/`spei_3` or rule fallback, `heat_index_c`, `cape_jkg` or dew-point/temp fallback), `data.note`, and zero probability text on the 3 experimental hazards.
   - Existing 5 external-feed rows and legacy `confStyles` / `confColors` maps remain unchanged (unifying `high`/`low` color polarity across desktop and mobile is tracked as future cleanup).
 
-### Dependency security bump (Dec 2026)
+### Dependency security bump (Dec 2026, PR #3 — `b53d16a`)
 
 - Bumped `aiohttp` `3.14.3` → `3.14.4` and `Pillow` `12.2.0` → `13.0.0` in [`requirements.txt`](requirements.txt), clearing all fixable advisories in CI `pip-audit` / OSV (`aiohttp`: `0` advisories; `Pillow`: `88/89` cleared).
 - One upstream-unpatched advisory remains on `Pillow==13.0.0`: `CVE-2026-137940` (`GHSA-rr9w-vmjp-9cg9`, `ImageMath` integer division/modulo). ORION has zero `ImageMath` imports or calls; CI `pip-audit` remains report-only with no suppression.
 
-### Predictor resilience & 8-hazard contract hardening (Dec 2026)
+### Predictor resilience & 8-hazard contract hardening (Dec 2026, PR #4 — `1ce63da`)
 
 - Added two minimal `try/except` guards in [`backend/api/prediction_routes.py`](backend/api/prediction_routes.py) around `get_lhasa_hazard(lat, lon)` (falls back to existing `status="not_synced"` unavailable shape) and `weather_collector.calculate_weather_changes(historical_weather)` (falls back to `{}`) so neither can HTTP `500` `/api/predict`.
 - Added 8-hazard `primary_predictor` contract invariants and network-free fault-injection tests in [`backend/tests/test_prediction_api.py`](backend/tests/test_prediction_api.py) (SPEI error, LHASA/weather_changes errors, `None` kwargs, and `physics_fallback`).
