@@ -26,6 +26,7 @@ from services.spei_service import get_cached_spei_summary, get_spei_summary_for_
 from services.lhasa_service import ensure_lhasa_data, get_lhasa_hazard
 from services import (
     burnscar_service,
+    drought_forecast_service,
     gfm_service,
     heatwave_forecast_service,
     landslide_seg_service,
@@ -732,6 +733,19 @@ async def predict_disaster(request: Request, payload: PredictionRequest, backgro
                 status="unavailable", confidence="unavailable"
             )
 
+        # Optional experimental SPEI drought forecast (top-level sibling).
+        # Additive only — instant no-op when DROUGHT_FORECAST_ENDPOINT is unset.
+        try:
+            predictions['drought_forecast'] = await asyncio.wait_for(
+                asyncio.to_thread(drought_forecast_service.get_drought_forecast, lat, lon, None, 6.0),
+                timeout=6.5,
+            )
+        except Exception as dr_err:
+            logger.warning("Drought forecast unavailable (%s)", type(dr_err).__name__)
+            predictions['drought_forecast'] = drought_forecast_service._base_response(
+                status="unavailable", confidence="unavailable"
+            )
+
         # ═══════════════════════════════════════════════════════════════
         # IMPACT-BASED RISK: Hazard x Exposure x Vulnerability
         # This is the core philosophical requirement of the problem
@@ -1058,6 +1072,31 @@ async def get_heatwave_forecast_route(
     except Exception as exc:
         logger.warning("Heatwave forecast route error (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Heatwave forecast feed temporarily unavailable") from None
+
+
+@router.get("/api/drought-forecast")
+@limiter.limit("20/minute")
+async def get_drought_forecast_route(
+    request: Request,
+    lat: float,
+    lon: float,
+    horizon_days: Optional[int] = None,
+):
+    """Return optional experimental SPEI drought forecast for a coordinate."""
+    if lat < -90.0 or lat > 90.0 or lon < -180.0 or lon > 180.0:
+        raise HTTPException(status_code=422, detail="lat must be in [-90, 90] and lon in [-180, 180]")
+    if horizon_days is not None and (horizon_days < 1 or horizon_days > 180):
+        raise HTTPException(status_code=422, detail="horizon_days must be between 1 and 180")
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(drought_forecast_service.get_drought_forecast, lat, lon, horizon_days, 6.0),
+            timeout=6.5,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Drought forecast route error (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Drought forecast feed temporarily unavailable") from None
 
 
 @router.get("/api/watchman")
