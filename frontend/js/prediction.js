@@ -342,6 +342,15 @@ function _primaryIconSvg(kind) {
     if (kind === 'landslide') {
         return `<svg ${common}><path d="m8 3 4 8 5-5 5 15H2L8 3z"/></svg>`;
     }
+    if (kind === 'heatwave') {
+        return `<svg ${common}><path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/></svg>`;
+    }
+    if (kind === 'drought') {
+        return `<svg ${common}><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/></svg>`;
+    }
+    if (kind === 'lightning') {
+        return `<svg ${common}><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>`;
+    }
     if (kind === 'alert') {
         return `<svg ${common}><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>`;
     }
@@ -419,6 +428,47 @@ function _formatFeedHeadline(hazard, entry, cycloneData, ruleData) {
         );
         const overrideTag = lhasaOverride ? ' — external ML override' : '';
         return `NASA LHASA v2 (XGBoost NRT): p=${prob}, risk ${riskCls}${dt}${overrideTag}`;
+    }
+
+    if (hazard === 'drought') {
+        if (conf === 'unavailable' || !d) {
+            return 'SPEI and soil-moisture/precipitation inputs unavailable';
+        }
+        if (d.spei_1 != null || d.spei_3 != null) {
+            const parts = [];
+            if (d.spei_1 != null) parts.push(`SPEI-1 ${Number(d.spei_1).toFixed(2)}`);
+            if (d.spei_3 != null) parts.push(`SPEI-3 ${Number(d.spei_3).toFixed(2)}`);
+            const cls = d.spei_class ? ` (${d.spei_class})` : '';
+            const srcTag = d.spei_source ? ` [${d.spei_source}]` : '';
+            return `${parts.join(', ')}${cls}${srcTag}`;
+        }
+        const fbSrc = d.spei_source ? ` [${d.spei_source}]` : '';
+        return `${d.note || 'SPEI unavailable — rule-only soil-moisture/precipitation fallback'}${fbSrc}`;
+    }
+
+    if (hazard === 'heatwave') {
+        if (conf === 'unavailable' || !d || d.heat_index_c == null) {
+            return 'Heat index input unavailable';
+        }
+        const anom = d.temp_anomaly_7d != null
+            ? `, 7d anomaly ${Number(d.temp_anomaly_7d) >= 0 ? '+' : ''}${Number(d.temp_anomaly_7d).toFixed(1)} °C`
+            : '';
+        const risk = d.risk_level ? `, risk ${d.risk_level}` : '';
+        return `Heat index ${Number(d.heat_index_c).toFixed(1)} °C${anom}${risk}`;
+    }
+
+    if (hazard === 'lightning') {
+        if (conf === 'unavailable' || !d) {
+            return 'CAPE/LI/CIN and fallback thermodynamics unavailable';
+        }
+        if (d.cape_jkg != null) {
+            const li = d.lifted_index != null ? `, LI ${Number(d.lifted_index).toFixed(1)}` : '';
+            const cin = d.convective_inhibition_jkg != null ? `, CIN ${Number(d.convective_inhibition_jkg).toFixed(0)} J/kg` : '';
+            const risk = d.risk_level ? `, risk ${d.risk_level}` : '';
+            return `CAPE ${Number(d.cape_jkg).toFixed(0)} J/kg${li}${cin}${risk}`;
+        }
+        const fbSrc = d.cape_source ? ` [${d.cape_source}]` : '';
+        return `${d.note || 'CAPE unavailable — dew-point/temperature fallback rule used'}${fbSrc}`;
     }
 
     return `${src}: ${conf}`;
@@ -537,10 +587,13 @@ function renderPrimaryPrediction(data) {
         fire: 'Wildfire',
         storm_surge: 'Storm Surge',
         landslide: 'Landslide',
+        drought: 'Drought',
+        heatwave: 'Heatwave',
+        lightning: 'Lightning',
     };
 
     const cycloneData = pp.cyclone && pp.cyclone.data ? pp.cyclone.data : null;
-    const rowsHtml = ['cyclone', 'flood', 'fire', 'storm_surge', 'landslide']
+    const rowsHtml = ['cyclone', 'flood', 'fire', 'storm_surge', 'landslide', 'drought', 'heatwave', 'lightning']
         .filter(h => pp[h])
         .map(h => {
             const entry = pp[h];
@@ -548,6 +601,7 @@ function renderPrimaryPrediction(data) {
             const st = confStyles[conf] || confStyles.unavailable;
             const ruleData = data[h];
             const src = escapeHtml(entry.source || 'FEED');
+            const isExperimental = Boolean(entry.data && entry.data.experimental === true);
             const tech = entry.technology && typeof entry.technology === 'object' ? entry.technology : null;
             const headline = tech && tech.upstream_chain
                 ? escapeHtml(tech.upstream_chain)
@@ -555,7 +609,12 @@ function renderPrimaryPrediction(data) {
             const liveSignalHtml = tech && tech.upstream_chain
                 ? `<div class="primary-feed-signal" style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#CBD5E1;margin-top:3px;line-height:1.4;">${escapeHtml(_formatFeedHeadline(h, entry, cycloneData, ruleData))}</div>`
                 : '';
-            const ruleLine = escapeHtml(_formatSupportingRuleLine(h, ruleData, conf));
+            const ruleLine = isExperimental && entry.data && entry.data.note
+                ? escapeHtml(entry.data.note)
+                : escapeHtml(_formatSupportingRuleLine(h, ruleData, conf));
+            const roleBadge = isExperimental
+                ? `<span class="primary-feed-badge experimental-badge" style="font-family:'JetBrains Mono',monospace;text-transform:uppercase;font-size:10px;letter-spacing:0.05em;color:#F59E0B;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.10);padding:1px 5px;border-radius:3px;">EXPERIMENTAL</span>`
+                : `<span class="primary-feed-badge" style="font-family:'JetBrains Mono',monospace;text-transform:uppercase;font-size:10px;letter-spacing:0.05em;color:#00E5FF;border:1px solid #00E5FF;padding:1px 5px;border-radius:3px;">primary</span>`;
             const isLhasaOverride = h === 'landslide' && ruleData
                 && (ruleData.method === 'external_ml' || ruleData.lhasa_applied === true);
             const overrideBadge = isLhasaOverride
@@ -569,7 +628,7 @@ function renderPrimaryPrediction(data) {
                             <span style="color:#00E5FF;display:inline-flex;align-items:center;">${_primaryIconSvg(h)}</span>
                             <span style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:14px;color:#F8FAFC;">${labels[h]}</span>
                             <span class="primary-feed-source" style="font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:0.03em;color:#94A3B8;border:1px solid #334155;padding:1px 6px;border-radius:3px;">via ${src}</span>
-                            <span class="primary-feed-badge" style="font-family:'JetBrains Mono',monospace;text-transform:uppercase;font-size:10px;letter-spacing:0.05em;color:#00E5FF;border:1px solid #00E5FF;padding:1px 5px;border-radius:3px;">primary</span>
+                            ${roleBadge}
                             ${overrideBadge}
                         </div>
                         <span class="primary-confidence-tag" style="font-family:'JetBrains Mono',monospace;font-size:11px;text-transform:uppercase;color:${st.color};background:${st.bg};border:1px solid ${st.border};padding:2px 8px;border-radius:3px;">${st.label}</span>

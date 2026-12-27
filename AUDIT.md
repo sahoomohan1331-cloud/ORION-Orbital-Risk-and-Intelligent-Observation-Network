@@ -696,3 +696,6 @@ Appended snapshot of verified changes shipped through `8b1b3ad` (CI #44 green):
 - **`heatwave`** (`"Rule engine — heat index (experimental)"`): `"low"` whenever `heat_index` is computed; `"unavailable"` only when `heat_index` is missing.
 - **`lightning`** (`"Rule engine — CAPE/LI/CIN (experimental)"`): `"low"` when CAPE is present or when dew-point/temperature fallback produced a result (explicitly noted in `data.cape_source` and `data.note`); `"unavailable"` only when neither CAPE nor fallback result exists.
 - No scoring logic changed; existing 5 external feeds (GDACS, GloFAS, GFM, NASA FIRMS, NASA LHASA v2, plus additive WeatherNext) are untouched.
+- **UI parity (`feat/ui-primary-predictor-3-experimental`):**
+  - [`frontend/js/prediction.js`](frontend/js/prediction.js) and [`frontend/mobile_app.html`](frontend/mobile_app.html) now render all 8 `primary_predictor` entries with amber uppercase `EXPERIMENTAL` badges when `data.experimental === true`, null-safe live lines (`spei_1`/`spei_3` or rule fallback, `heat_index_c`, `cape_jkg` or dew-point/temp fallback), `data.note`, and zero probability text on the 3 experimental hazards.
+  - Existing 5 external-feed rows and legacy `confStyles` / `confColors` maps remain unchanged (unifying `high`/`low` color polarity across desktop and mobile is tracked as future cleanup).

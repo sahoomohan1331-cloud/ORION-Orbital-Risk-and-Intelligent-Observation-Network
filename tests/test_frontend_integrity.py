@@ -483,7 +483,7 @@ def test_mobile_p1_auth_resilience_headlines_native_map_a11y():
 
     # Step 4: All 5 primary_predictor feeds + pred.experimental driven badge
     pp_fn = mobile[mobile.index("function buildPrimaryPredictorPanelHtml") : mobile.index("async function resolveScanCoordinates")]
-    for h in ("'cyclone'", "'flood'", "'fire'", "'storm_surge'", "'landslide'"):
+    for h in ("'cyclone'", "'flood'", "'fire'", "'storm_surge'", "'landslide'", "'drought'", "'heatwave'", "'lightning'"):
         assert h in pp_fn, f"Missing primary_predictor feed {h} in mobile_app.html"
     assert "(Experimental)" not in mobile
     assert "pred.experimental === true" in mobile
@@ -665,3 +665,37 @@ def test_mobile_flood_sar_ui():
 
     for cls in (".fs-details", ".fs-chip", ".fs-pill", ".fs-status-ok", ".fs-status-muted"):
         assert cls in mobile_css, f"Missing mobile GFM CSS class {cls}"
+
+
+def test_primary_predictor_ui_renders_3_experimental_hazards():
+    """Both prediction.js and mobile_app.html render drought/heatwave/lightning honestly."""
+    pred_js = (FRONTEND_DIR / "js" / "prediction.js").read_text(encoding="utf-8")
+    mobile_html = (FRONTEND_DIR / "mobile_app.html").read_text(encoding="utf-8")
+
+    # Web prediction.js
+    js_panel = pred_js[
+        pred_js.index("function renderPrimaryPrediction(") : pred_js.index("async function renderWatchmanPanel(")
+    ]
+    js_branches = pred_js[
+        pred_js.index("if (hazard === 'drought')") : pred_js.index("return `${src}: ${conf}`;")
+    ]
+    for token in ("drought", "heatwave", "lightning", "experimental-badge", "EXPERIMENTAL", "data.experimental === true", "entry.data.note"):
+        assert token in js_panel, f"Missing {token!r} in prediction.js renderPrimaryPrediction"
+    for token in ("spei_source", "cape_source", "heat_index_c", "d.note"):
+        assert token in js_branches, f"Missing {token!r} in prediction.js 3-hazard branches"
+    assert "probability" not in js_branches.lower()
+
+    # Mobile mobile_app.html
+    mob_panel = mobile_html[
+        mobile_html.index("function buildPrimaryPredictorPanelHtml(") : mobile_html.index("function buildTechnologyChainDetailsHtml(")
+    ]
+    mob_branches = mob_panel[
+        mob_panel.index("else if (key === 'drought')") : mob_panel.index("else if (conf === 'unavailable' || !d)")
+    ]
+    for token in ("'drought'", "'heatwave'", "'lightning'", "EXPERIMENTAL", "d.experimental === true", "d.note"):
+        assert token in mob_panel, f"Missing {token!r} in mobile_app.html buildPrimaryPredictorPanelHtml"
+    for token in ("spei_source", "cape_source", "heat_index_c", "d.note"):
+        assert token in mob_branches, f"Missing {token!r} in mobile_app.html 3-hazard branches"
+    assert "probability" not in mob_branches.lower()
+    assert "(Experimental)" not in mobile_html
+    assert "pred.experimental === true" in mobile_html
