@@ -2256,6 +2256,57 @@ function buildTechnologyChainDetailsHtml(hazardTech) {
     `;
 }
 
+function buildExperimentalExtensionsHtml(data) {
+    const candidates = [
+        { key: 'flood_water_mask', label: 'Flood Water Mask — Prithvi-EO-2.0', entry: data?.flood_water_mask },
+        { key: 'fire_burn_scar', label: 'Fire Burn Scar — Prithvi-EO-2.0', entry: data?.fire_burn_scar },
+        { key: 'landslide_image_check', label: 'Landslide Image Check — DeepSlide', entry: data?.landslide_image_check },
+        { key: 'heatwave_forecast', label: 'Heatwave Forecast', entry: data?.heatwave_forecast },
+        { key: 'drought_forecast', label: 'SPEI Drought Forecast', entry: data?.drought_forecast },
+        {
+            key: 'weathernext_cyclones',
+            label: 'Cyclone Track — WeatherNext',
+            entry: data?.primary_predictor?.cyclone?.additional_sources?.weathernext_cyclones,
+        },
+    ];
+
+    const visible = candidates.filter(
+        ({ entry }) => entry && typeof entry === 'object' && (entry.status === 'ok' || entry.status === 'cloud_masked')
+    );
+
+    if (visible.length === 0) return '';
+
+    const rows = visible.map(({ key, label, entry }) => {
+        const isCloudMasked = entry.status === 'cloud_masked';
+        const statusText = isCloudMasked ? 'CLOUD_MASKED' : 'OK';
+        const statusColor = isCloudMasked ? '#f59e0b' : '#00e5ff';
+        const rawHorizon = entry.forecast_horizon_days ?? entry.data?.forecast_horizon_days;
+        const horizonNum = typeof rawHorizon === 'number' && Number.isFinite(rawHorizon) ? Math.round(rawHorizon) : null;
+        const horizonTag = horizonNum !== null
+            ? `<span style="font-family:var(--font-mono); font-size:9px; color:var(--text-dim); border:1px solid rgba(255,255,255,0.08); padding:1px 4px; border-radius:3px; margin-left:4px;">${escapeHtml(horizonNum)}d</span>`
+            : '';
+        const noteText = escapeHtml(entry.note || '');
+        const expBadge = `<span style="font-family:var(--font-mono); font-size:9px; text-transform:uppercase; color:#f59e0b; border:1px solid rgba(245,158,11,0.45); background:rgba(245,158,11,0.10); padding:1px 4px; border-radius:3px; margin-left:4px;">EXPERIMENTAL</span>`;
+
+        return `
+            <div class="pp-row" data-extension="${escapeHtml(key)}">
+                <div class="pp-row-head">
+                    <span class="pp-source">${escapeHtml(label)}${expBadge}${horizonTag}</span>
+                    <span class="pp-conf" style="color:${statusColor}; border-color:${statusColor}55;">${escapeHtml(statusText)}</span>
+                </div>
+                ${noteText ? `<div style="font-size:10px; color:var(--text-dim); margin-top:2px; font-family:var(--font-mono);">${noteText}</div>` : ''}
+            </div>
+        `;
+    }).join('');
+
+    return `
+        <div class="result-card" style="padding:12px 14px; margin-bottom:10px; border:1px solid rgba(255,255,255,0.08); border-left:3px solid #f59e0b;">
+            <div style="font-family:var(--font-mono); font-size:10px; font-weight:700; color:#f8fafc; letter-spacing:0.6px; text-transform:uppercase;">Experimental Forecast Extensions</div>
+            ${rows}
+        </div>
+    `;
+}
+
 async function resolveScanCoordinates(loc) {
     const coordMatch = loc.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
     if (coordMatch) {
@@ -2405,6 +2456,8 @@ async function runMobileScan() {
                 </div>
             </details>
         `;
+        const extHtml = buildExperimentalExtensionsHtml(data);
+        if (extHtml) html += extHtml;
 
         const hazards = ['flood', 'fire', 'cyclone', 'heatwave', 'landslide', 'drought', 'storm_surge', 'lightning'];
         const iconMap = { flood:'waves', fire:'flame', cyclone:'wind', heatwave:'thermometer-sun', landslide:'mountain', drought:'sun', storm_surge:'waves', lightning:'zap' };
