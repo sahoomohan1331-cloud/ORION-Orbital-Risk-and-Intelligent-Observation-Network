@@ -699,3 +699,8 @@ Appended snapshot of verified changes shipped through `8b1b3ad` (CI #44 green):
 - **UI parity (`feat/ui-primary-predictor-3-experimental`):**
   - [`frontend/js/prediction.js`](frontend/js/prediction.js) and [`frontend/mobile_app.html`](frontend/mobile_app.html) now render all 8 `primary_predictor` entries with amber uppercase `EXPERIMENTAL` badges when `data.experimental === true`, null-safe live lines (`spei_1`/`spei_3` or rule fallback, `heat_index_c`, `cape_jkg` or dew-point/temp fallback), `data.note`, and zero probability text on the 3 experimental hazards.
   - Existing 5 external-feed rows and legacy `confStyles` / `confColors` maps remain unchanged (unifying `high`/`low` color polarity across desktop and mobile is tracked as future cleanup).
+
+### Dependency security bump (Dec 2026)
+
+- Bumped `aiohttp` `3.14.3` → `3.14.4` and `Pillow` `12.2.0` → `13.0.0` in [`requirements.txt`](requirements.txt), clearing all fixable advisories in CI `pip-audit` / OSV (`aiohttp`: `0` advisories; `Pillow`: `88/89` cleared).
+- One upstream-unpatched advisory remains on `Pillow==13.0.0`: `CVE-2026-137940` (`GHSA-rr9w-vmjp-9cg9`, `ImageMath` integer division/modulo). ORION has zero `ImageMath` imports or calls; CI `pip-audit` remains report-only with no suppression.
