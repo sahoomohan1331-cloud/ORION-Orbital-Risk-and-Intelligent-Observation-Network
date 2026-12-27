@@ -111,6 +111,9 @@ def _build_primary_predictor(
     coastal_elev: Optional[float],
     lhasa_info: Optional[Dict[str, Any]] = None,
     weathernext_summary: Optional[Dict[str, Any]] = None,
+    drought_result: Optional[Dict[str, Any]] = None,
+    heatwave_result: Optional[Dict[str, Any]] = None,
+    lightning_result: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """Surface validated external feed predictions (GDACS, GloFAS, NASA FIRMS, NASA LHASA v2)."""
     if gdacs_summary is None:
@@ -249,12 +252,115 @@ def _build_primary_predictor(
             },
         }
 
+    # Drought provenance: confidence reflects DATA AVAILABILITY (not severity).
+    dr = drought_result if isinstance(drought_result, dict) else {}
+    spei_1 = dr.get("spei_1")
+    spei_3 = dr.get("spei_3")
+    spei_years = dr.get("spei_baseline_years")
+    dr_sm = dr.get("soil_moisture")
+    dr_p30 = dr.get("precip_sum_30d")
+    raw_spei_src = dr.get("spei_source")
+    if spei_1 is not None and spei_3 is not None and spei_years is not None:
+        dr_conf = "high"
+        dr_note = "FAO-56 SPEI-1 & SPEI-3 computed from Open-Meteo archive baseline (experimental)."
+        dr_spei_src = raw_spei_src or "open_meteo_fao56"
+    elif spei_1 is not None or spei_3 is not None:
+        dr_conf = "medium"
+        dr_note = "Partial SPEI available (single index or missing baseline years; experimental)."
+        dr_spei_src = raw_spei_src or "open_meteo_fao56_partial"
+    elif dr_sm is not None or dr_p30 is not None:
+        dr_conf = "low"
+        dr_note = "SPEI unavailable — rule-only soil-moisture/precipitation fallback (experimental)."
+        dr_spei_src = "fallback_soil_moisture_precip_rule"
+    else:
+        dr_conf = "unavailable"
+        dr_note = "SPEI and soil-moisture/precipitation inputs unavailable."
+        dr_spei_src = "unavailable"
+    drought_entry: Dict[str, Any] = {
+        "source": "SPEI (Open-Meteo) / soil-moisture rule (experimental)",
+        "confidence": dr_conf,
+        "data": {
+            "experimental": True,
+            "risk_level": dr.get("risk_level"),
+            "spei_1": spei_1,
+            "spei_3": spei_3,
+            "spei_class": dr.get("spei_class"),
+            "spei_source": dr_spei_src,
+            "spei_baseline_years": spei_years,
+            "water_balance_30d_mm": dr.get("water_balance_30d_mm"),
+            "water_balance_90d_mm": dr.get("water_balance_90d_mm"),
+            "soil_moisture": dr_sm,
+            "precip_sum_30d": dr_p30,
+            "ndvi_mean": dr.get("ndvi_mean"),
+            "note": dr_note,
+        },
+    }
+
+    # Heatwave provenance: rule-only -> "low" whenever heat_index computed; else "unavailable".
+    hw = heatwave_result if isinstance(heatwave_result, dict) else {}
+    hw_hi = hw.get("heat_index")
+    if hw_hi is not None:
+        hw_conf = "low"
+        hw_note = "Experimental NWS Heat Index rule — not a validated forecast."
+    else:
+        hw_conf = "unavailable"
+        hw_note = "Heat index input unavailable."
+    heatwave_entry: Dict[str, Any] = {
+        "source": "Rule engine — heat index (experimental)",
+        "confidence": hw_conf,
+        "data": {
+            "experimental": True,
+            "risk_level": hw.get("risk_level"),
+            "heat_index_c": hw_hi,
+            "heat_index_f": hw.get("heat_index_f"),
+            "temp_anomaly_7d": hw.get("temp_anomaly_7d"),
+            "note": hw_note,
+        },
+    }
+
+    # Lightning provenance: CAPE/LI/CIN when present, else dew-point/temp fallback ("low"),
+    # else "unavailable" only when neither CAPE nor fallback produced a result.
+    lt = lightning_result if isinstance(lightning_result, dict) else {}
+    lt_cape = lt.get("cape_jkg")
+    lt_risk = lt.get("risk_level")
+    lt_dew = lt.get("dew_point_c")
+    if lt_cape is not None:
+        lt_conf = "low"
+        lt_cape_src = lt.get("cape_source") or "open_meteo_forecast"
+        lt_note = "Experimental CAPE/LI/CIN rule — not a validated forecast."
+    elif lt_risk is not None or lt_dew is not None:
+        lt_conf = "low"
+        lt_cape_src = "unavailable (dew-point/temp fallback)"
+        lt_note = "CAPE/LI/CIN unavailable — experimental dew-point/temperature fallback rule used."
+    else:
+        lt_conf = "unavailable"
+        lt_cape_src = "unavailable"
+        lt_note = "CAPE/LI/CIN and fallback thermodynamics unavailable."
+    lightning_entry: Dict[str, Any] = {
+        "source": "Rule engine — CAPE/LI/CIN (experimental)",
+        "confidence": lt_conf,
+        "data": {
+            "experimental": True,
+            "risk_level": lt_risk,
+            "cape_jkg": lt_cape,
+            "lifted_index": lt.get("lifted_index"),
+            "convective_inhibition_jkg": lt.get("convective_inhibition_jkg"),
+            "cape_source": lt_cape_src,
+            "dew_point_c": lt_dew,
+            "wind_gusts_kmh": lt.get("wind_gusts_kmh"),
+            "note": lt_note,
+        },
+    }
+
     entries = {
         "cyclone": cyclone_entry,
         "flood": flood_entry,
         "fire": fire_entry,
         "storm_surge": surge_entry,
         "landslide": landslide_entry,
+        "drought": drought_entry,
+        "heatwave": heatwave_entry,
+        "lightning": lightning_entry,
     }
     for hazard_key, entry in entries.items():
         entry["technology"] = primary_predictor_technology(hazard_key)
@@ -527,6 +633,9 @@ async def predict_disaster(request: Request, payload: PredictionRequest, backgro
             coastal_elev=coastal_elev,
             lhasa_info=current_weather.get('lhasa'),
             weathernext_summary=weathernext_summary,
+            drought_result=predictions.get('drought') or {},
+            heatwave_result=predictions.get('heatwave') or {},
+            lightning_result=predictions.get('lightning') or {},
         )
         predictions['hazard_technology'] = HAZARD_TECHNOLOGY
         predictions['official_alerts'] = official_alerts
