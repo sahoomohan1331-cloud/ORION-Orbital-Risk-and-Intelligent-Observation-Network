@@ -29,6 +29,10 @@ services:
         sync: false
       - key: SMTP_PASSWORD
         sync: false
+      - key: ALERT_EMAIL_TO
+        sync: false
+      - key: GITHUB_REPO
+        sync: false
       - key: RETENTION_DAYS
         value: "90"
       - key: DEMO_MODE
