@@ -142,3 +142,12 @@ Prithvi-EO-2.0-300M-TL-Sen1Floods11 flood segmentation is **BLOCKED** for Render
 `hsilvosa/climate-spatiotemporal-forecaster` (`apache-2.0`, `gated: false`, `~2.22 MB` safetensors / `2.32 MB` ONNX, `inference=None`) requires a continuous 30-day historical `TMAX`/`TMIN`/`PRCP` station window and PyTorch/ONNX runtime dependencies, and its author-reported global Heatwave Alert (EHF) benchmark is **F1 = `0.4099`** (ROC-AUC `0.7701`) — below ORION's `0.65` F1 promotion threshold.
 - **Current state:** Option A external-endpoint contract added (`backend/services/heatwave_forecast_service.py`, `docs/HEATWAVE_FORECAST_CONTRACT.md`, `scripts/validate_heatwave_forecast.py`). Production returns `status="not_configured"` honestly until `HEATWAVE_FORECAST_ENDPOINT` is configured on an external worker.
 - **Authoritative check:** `primary_predictor.heatwave` remains the rule-based heat index check (`experimental: true`).
+
+
+## 11. SPEI drought forecast — no verified HF meteorological model (2026-12-27)
+
+Read-only Hugging Face discovery found no verified, documented global SPEI-3 / SPEI-6 meteorological forecaster:
+- `Nebiyu7/beetle-drought-prediction` (`mit`, `gated: false`, `111 MB` Keras) predicts SPEI from anatomical beetle specimen photos + ecological metadata, not weather forecasts at `(lat, lon)`.
+- Other HF drought repos lacked documentation (`24`-byte README on `Vikctor/Drought_Prediction_Model`), licenses (`antra04/agri-drought-ai-models`), or weights.
+- **Current state:** Model-agnostic Option A external-endpoint contract added (`backend/services/drought_forecast_service.py`, `docs/DROUGHT_FORECAST_CONTRACT.md`, `scripts/validate_drought_forecast.py`; `license to be confirmed by deployer`). Production returns `status="not_configured"` honestly until `DROUGHT_FORECAST_ENDPOINT` is configured.
+- **Authoritative check:** `primary_predictor.drought` remains the current SPEI (Open-Meteo) / soil-moisture rule check (`experimental: true`).

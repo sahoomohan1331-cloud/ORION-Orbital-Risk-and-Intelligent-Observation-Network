@@ -28,6 +28,7 @@ from data_collectors.satellite_collector import SatelliteDataCollector
 from data_collectors.weather_collector import WeatherDataCollector
 from services import (
     burnscar_service,
+    drought_forecast_service,
     gdacs_service,
     heatwave_forecast_service,
     landslide_seg_service,
@@ -568,6 +569,15 @@ def _get_current_signals(lat: float, lon: float) -> Dict[str, Any]:
     except Exception as exc:
         logger.debug("Watchman heatwave forecast fetch failed: %s", type(exc).__name__)
 
+    # 14) Optional experimental SPEI drought forecast (for data_health only;
+    # instant no-op returning status='not_configured' when endpoint is unset).
+    try:
+        dr_res = drought_forecast_service.get_drought_forecast(lat, lon, timeout=6.0)
+        if isinstance(dr_res, dict):
+            out["drought_forecast"] = dr_res
+    except Exception as exc:
+        logger.debug("Watchman drought forecast fetch failed: %s", type(exc).__name__)
+
     return out
 
 
@@ -741,6 +751,16 @@ def _build_data_health(
     else:
         heatwave_fc_health = "unavailable"
 
+    dr_fc = current.get("drought_forecast")
+    if not isinstance(dr_fc, dict):
+        drought_fc_health = "not_configured"
+    elif dr_fc.get("status") == "ok":
+        drought_fc_health = "ok"
+    elif dr_fc.get("status") == "not_configured":
+        drought_fc_health = "not_configured"
+    else:
+        drought_fc_health = "unavailable"
+
     # CAPE live value exists in forecast; archive daily baseline is NOT available (GAP).
     has_live_cape = isinstance(cw, dict) and _safe_float(cw.get("cape")) is not None
     cape_health = "stale" if has_live_cape else "unavailable"
@@ -757,6 +777,7 @@ def _build_data_health(
         "lhasa": lhasa_health,
         "landslide_image_check": landslide_seg_health,
         "heatwave_forecast": heatwave_fc_health,
+        "drought_forecast": drought_fc_health,
         "sachet": sachet_health,
         "spei": spei_health,
         "cape": cape_health,

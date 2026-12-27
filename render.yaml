@@ -59,6 +59,10 @@ services:
         sync: false
       - key: HEATWAVE_FORECAST_TOKEN
         sync: false
+      - key: DROUGHT_FORECAST_ENDPOINT
+        sync: false
+      - key: DROUGHT_FORECAST_TOKEN
+        sync: false
       - key: PORT
         value: 10000
       - key: PYTHONUNBUFFERED
