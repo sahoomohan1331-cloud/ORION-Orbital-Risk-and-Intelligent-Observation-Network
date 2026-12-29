@@ -5,6 +5,8 @@ In accordance with SDARS Scientific Integrity Rule 3:
 
 This file documents data unavailability, archived feed gaps, and technical constraints encountered in the historical pipeline.
 
+> For activating any of the 6 optional external endpoint contracts (Sections 6–11), see [`docs/ACTIVATION_RUNBOOK.md`](docs/ACTIVATION_RUNBOOK.md) (`v1.2.2` baseline).
+
 ---
 
 ## 1. Lightning Hazard Archive (v1 Deferred)
