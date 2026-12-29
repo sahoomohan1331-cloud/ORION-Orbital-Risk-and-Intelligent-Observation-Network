@@ -1,0 +1,6 @@
+fastapi>=0.110.0
+huggingface-hub>=0.24.0
+modal>=0.64.0
+numpy>=1.26.0
+onnxruntime>=1.18.0
+requests>=2.32.0
