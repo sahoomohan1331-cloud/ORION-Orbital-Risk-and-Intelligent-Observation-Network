@@ -87,31 +87,57 @@ def _base_summary(status: str, available: bool = False) -> Dict[str, Any]:
     }
 
 
+_OK_STATUS_VALUES = {"ok"}
+
+
 def _has_numeric_probability(payload: Any) -> bool:
-    if not isinstance(payload, dict) or "probability" not in payload:
-        return False
-    val = payload.get("probability")
-    if isinstance(val, bool) or not isinstance(val, (int, float)):
-        return False
-    return math.isfinite(float(val))
+    """Return True if a finite numeric ``probability`` key exists at any depth."""
+    if isinstance(payload, dict):
+        for key, val in payload.items():
+            if (
+                str(key).lower() == "probability"
+                and not isinstance(val, bool)
+                and isinstance(val, (int, float))
+                and math.isfinite(float(val))
+            ):
+                return True
+            if _has_numeric_probability(val):
+                return True
+    elif isinstance(payload, list):
+        return any(_has_numeric_probability(item) for item in payload)
+    return False
 
 
-def _strip_probability_keys(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Ensure WeatherNext outputs do not surface uncalibrated probability fields."""
-    return {k: v for k, v in payload.items() if k != "probability"}
+def _strip_probability_keys(payload: Any) -> Any:
+    """Recursively strip ``probability`` keys from nested dicts and lists."""
+    if isinstance(payload, dict):
+        return {
+            k: _strip_probability_keys(v)
+            for k, v in payload.items()
+            if str(k).lower() != "probability"
+        }
+    if isinstance(payload, list):
+        return [_strip_probability_keys(item) for item in payload]
+    return payload
 
 
 def _normalize_payload(raw: Any) -> Dict[str, Any]:
     if not isinstance(raw, dict):
         raise ValueError("WeatherNext response payload must be a JSON object")
 
+    has_prob = _has_numeric_probability(raw)
+
+    raw_status = raw.get("status")
+    if raw_status is not None:
+        status_text = str(raw_status).strip()
+        if status_text and status_text.lower() not in _OK_STATUS_VALUES:
+            summary = _base_summary(status="unavailable", available=False)
+            summary["has_probability"] = has_prob
+            summary["diagnostics"] = {"upstream_status": status_text}
+            return summary
+
     raw_diag = raw.get("diagnostics")
     raw_storm = raw.get("nearest_storm")
-    has_prob = (
-        _has_numeric_probability(raw)
-        or _has_numeric_probability(raw_diag)
-        or _has_numeric_probability(raw_storm)
-    )
     diagnostics = _strip_probability_keys(raw_diag) if isinstance(raw_diag, dict) else {}
     nearest_storm: Optional[Dict[str, Any]] = (
         _strip_probability_keys(raw_storm) if isinstance(raw_storm, dict) else None
