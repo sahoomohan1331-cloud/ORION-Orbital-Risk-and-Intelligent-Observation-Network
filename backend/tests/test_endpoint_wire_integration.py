@@ -469,19 +469,56 @@ def test_wire_http_500_and_malformed_json_unavailable(monkeypatch, loopback_serv
 
 
 def test_wire_weathernext_nested_probability_and_status_quirks_documented(monkeypatch, loopback_server):
-    """Documents two real minor differences in weathernext_service vs the 5 newer services:
-    1. _strip_probability_keys strips only 1 level deep (not recursive in nested dicts).
-    2. _normalize_payload does not inspect raw['status'] (maps non-ok dict to status='ok').
+    """Verify WeatherNext recursively strips nested probability keys and maps
+    non-ok upstream status strings honestly to unavailable.
     """
-    monkeypatch.setenv("WEATHERNEXT_ENDPOINT", loopback_server.url("/wn-quirk"))
+    monkeypatch.setenv("WEATHERNEXT_ENDPOINT", loopback_server.url("/wn-fixed"))
+
+    # 1) Non-ok status ("warming_up") -> unavailable, raw status preserved, probability flagged not leaked
     loopback_server.set_json(
-        "/wn-quirk",
+        "/wn-fixed",
         {"status": "warming_up", "diagnostics": {"nested": {"probability": 0.55}}},
     )
+    res_warm = weathernext_service.get_weathernext_cyclone_summary(19.0, 85.0)
+    assert res_warm["status"] == "unavailable"
+    assert res_warm["available"] is False
+    assert res_warm["has_probability"] is True
+    assert res_warm["diagnostics"]["upstream_status"] == "warming_up"
+    _assert_no_probability_key(res_warm)
 
-    res = weathernext_service.get_weathernext_cyclone_summary(19.0, 85.0)
-    assert res["status"] == "ok"
-    assert res["diagnostics"]["nested"]["probability"] == pytest.approx(0.55)
+    # 2) Explicit status="ok" with deeply nested dict+list probability -> stripped recursively
+    weathernext_service.clear_weathernext_cache()
+    breakers.reset()
+    loopback_server.set_json(
+        "/wn-fixed",
+        {
+            "status": "ok",
+            "diagnostics": {
+                "nested": {"probability": 0.55, "wind_kt": 48},
+                "tracks": [{"lead_h": 24, "Probability": 0.41}],
+            },
+        },
+    )
+    res_ok = weathernext_service.get_weathernext_cyclone_summary(19.0, 85.0)
+    assert res_ok["status"] == "ok"
+    assert res_ok["available"] is True
+    assert res_ok["has_probability"] is True
+    assert res_ok["diagnostics"]["nested"]["wind_kt"] == 48
+    assert res_ok["diagnostics"]["tracks"] == [{"lead_h": 24}]
+    _assert_no_probability_key(res_ok)
+
+    # 3) Missing status key (backward compatible) -> status="ok"
+    weathernext_service.clear_weathernext_cache()
+    breakers.reset()
+    loopback_server.set_json(
+        "/wn-fixed",
+        {"diagnostics": {"nested": {"wind_kt": 35}}},
+    )
+    res_no_status = weathernext_service.get_weathernext_cyclone_summary(19.0, 85.0)
+    assert res_no_status["status"] == "ok"
+    assert res_no_status["available"] is True
+    assert res_no_status["has_probability"] is False
+    _assert_no_probability_key(res_no_status)
 
 
 def test_wire_route_predict_with_loopback_prithvi(monkeypatch, loopback_server):

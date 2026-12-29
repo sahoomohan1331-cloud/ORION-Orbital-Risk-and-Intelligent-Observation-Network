@@ -435,3 +435,66 @@ def test_predict_route_weathernext_unconfigured_and_failures_preserve_gdacs(monk
     assert wn3["experimental"] is True
     assert wn3["has_probability"] is True
     assert "probability" not in wn3
+
+
+def test_weathernext_recursive_probability_strip_and_lists(monkeypatch):
+    monkeypatch.setenv("WEATHERNEXT_ENDPOINT", "https://wn.example.com/predict")
+    monkeypatch.setattr(
+        weathernext_service.requests,
+        "post",
+        lambda *a, **kw: _FakeResponse(
+            {
+                "status": "ok",
+                "diagnostics": {
+                    "nested": {"deep": {"probability": 0.88, "pressure_hpa": 985}},
+                    "ensemble": [{"member": 1, "probability": 0.42}, {"member": 2, "Probability": 0.31}],
+                },
+                "nearest_storm": {"name": "DEEP-TC", "cones": [{"hour": 12, "probability": 0.65}]},
+            }
+        ),
+    )
+
+    res = weathernext_service.get_weathernext_cyclone_summary(19.8, 85.8)
+    assert res["status"] == "ok"
+    assert res["available"] is True
+    assert res["has_probability"] is True
+    assert res["diagnostics"]["nested"]["deep"] == {"pressure_hpa": 985}
+    assert res["diagnostics"]["ensemble"] == [{"member": 1}, {"member": 2}]
+    assert res["nearest_storm"]["cones"] == [{"hour": 12}]
+
+
+@pytest.mark.parametrize("bad_status", ["warming_up", "starting", "error"])
+def test_weathernext_non_ok_upstream_status_maps_unavailable(monkeypatch, bad_status):
+    monkeypatch.setenv("WEATHERNEXT_ENDPOINT", "https://wn.example.com/predict")
+    monkeypatch.setattr(
+        weathernext_service.requests,
+        "post",
+        lambda *a, **kw: _FakeResponse({"status": bad_status, "diagnostics": {"max_wind_kt": 40}}),
+    )
+
+    res = weathernext_service.get_weathernext_cyclone_summary(19.5, 85.5)
+    assert res["status"] == "unavailable"
+    assert res["available"] is False
+    assert res["experimental"] is True
+    assert res["has_probability"] is False
+    assert res["diagnostics"] == {"upstream_status": bad_status}
+
+
+def test_weathernext_ok_and_missing_status_stay_backward_compatible(monkeypatch):
+    monkeypatch.setenv("WEATHERNEXT_ENDPOINT", "https://wn.example.com/predict")
+
+    for payload in [
+        {"status": "ok", "diagnostics": {"max_wind_kt": 35}},
+        {"status": "  OK  ", "diagnostics": {"max_wind_kt": 36}},
+        {"diagnostics": {"max_wind_kt": 37}},
+    ]:
+        weathernext_service.clear_weathernext_cache()
+        breakers.reset()
+        monkeypatch.setattr(
+            weathernext_service.requests,
+            "post",
+            lambda *a, _p=payload, **kw: _FakeResponse(_p),
+        )
+        res = weathernext_service.get_weathernext_cyclone_summary(19.2, 85.2)
+        assert res["status"] == "ok"
+        assert res["available"] is True
