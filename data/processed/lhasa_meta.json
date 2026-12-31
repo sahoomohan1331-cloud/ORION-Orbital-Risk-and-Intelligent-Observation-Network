@@ -1,0 +1,18 @@
+{
+  "source": "NASA LHASA v2 (XGBoost NRT)",
+  "source_url": "https://portal.nccs.nasa.gov/datashare/landslides/nrt/hazard/20261230T0000.nc4",
+  "filename": "20261230T0000.nc4",
+  "variable": "p_landslide",
+  "data_date": "20261230T0000",
+  "bbox": [
+    5.0,
+    38.0,
+    67.0,
+    98.0
+  ],
+  "shape": [
+    3960,
+    3720
+  ],
+  "fetched_at": "2026-12-31T21:23:35.397187+00:00"
+}
